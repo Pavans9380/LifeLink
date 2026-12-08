@@ -1,40 +1,22 @@
-# LifeLink — AI-Powered Blood Donor & Emergency Blood Availability Portal
+# LifeLink — Local-First Blood Donor & Emergency Blood Availability Portal
 
-LifeLink is a full-stack healthcare coordination platform built with React, TypeScript, Tailwind CSS, Express.js, PostgreSQL (Cloud SQL + Drizzle ORM), Firebase Authentication, OpenStreetMap (Leaflet), Recharts, QR identity verification, and Google Gemini (`@google/genai`).
+LifeLink is a local-first full-stack web application built with **React, TypeScript, Tailwind CSS, Express, and `better-sqlite3`**. It runs immediately on `localhost` with **zero cloud databases, zero Firebase SDKs, and zero required API keys**.
 
-## Core Capabilities
-
-- **Five Role-Based Workspaces**: Dedicated dashboards for Donors, Patients/Requesters, Hospitals, Blood Banks, and Administrators.
-- **Component-Aware Blood Search & OpenStreetMap**: Clinically accurate compatibility matrices for Whole Blood, Red Blood Cells, Plasma (FFP), Platelets, and Cryoprecipitate with privacy-preserving donor proximity zones.
-- **Emergency SOS Dispatch**: Multi-stage request tracking (`Submitted` -> `Under Verification` -> `Searching for Blood` -> `Donor Responded` -> `Blood Bank Contacted` -> `Fulfilled` / `Cancelled`), duplicate prevention, rate limiting, and medical requisition uploads.
-- **Real-Time Blood Inventory**: Batch-level component tracking, expiry/low-stock alerts, inter-facility transfers, and CSV stock exports.
-- **AI Smart Matching & LifeLink Assistant**: Server-side `@google/genai` (`gemini-4-hydrogen`) coordination guidance with strict non-diagnostic clinical disclaimers.
-- **Rare Blood Group Network, Donation Camps, QR Donor ID & Analytics**: Secure QR token verification, milestone certificates, camp slot booking, multilingual switcher (English, Kannada, Hindi), and demand forecasts.
-
-## Environment Variables
-
-Configure runtime secrets in your environment (see `.env.example`):
-
-- `GEMINI_API_KEY`: Required for LifeLink AI Assistant and AI Smart Matching summaries.
-- `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD`, `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD`: Managed automatically by AI Studio Cloud SQL provisioning.
-- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`: Optional SMTP email notification delivery.
-- `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `TWILIO_WHATSAPP_NUMBER`: Optional SMS/WhatsApp alert delivery.
-- `ADMIN_PASSCODE`: Optional environment-configured administrator passcode (otherwise use the First-Run Admin Setup form on `/login`).
-
-## Local Development & Build
+## Quick Start
 
 ```bash
 npm install
 npm run dev
 ```
 
-Production build:
+Open `http://localhost:3000`. The Express server automatically creates and seeds `lifelink.db` on startup.
 
-```bash
-npm run build
-npm start
-```
+## Key Features
 
-## Regulatory & Clinical Notice
-
-LifeLink is a coordination software platform. Donor medical eligibility, infectious screening, and blood cross-matching must always be determined by qualified blood bank and hospital medical personnel. Conduct formal privacy, security, and local blood-banking regulatory reviews prior to clinical deployment.
+- **4 User Roles + 1-Click Demo Login**: Donor, Patient/Requester, Hospital/Blood Bank, and System Admin, alongside standard email/password registration and login.
+- **Privacy-Protected Donor Search & Leaflet Map**: ABO/Rh compatibility filtering, city/radius search, and OpenStreetMap markers where donor phone numbers and street addresses stay masked until an SOS request is accepted.
+- **Emergency SOS Lifecycle (`Open` → `Donor Responding` → `Fulfilled`)**: Global SOS trigger modal, real-time in-app notification bell, donor acceptance with selective contact reveal, and fulfillment controls.
+- **Blood Inventory Manager**: Interactive unit counters (`+1` / `-1`), low-stock warnings, 7-day expiry alerts, and batch logging.
+- **Donation Camps & Rare Blood Network**: 1-click camp RSVP slots and rare phenotype directory (`Bombay Oh`, `Rh-null`, `O-`, `AB-`).
+- **Offline Compatibility & Eligibility Helper**: Deterministic rule engine checking donor age, weight, and 90-day donation interval without external AI keys.
+- **Multilingual UI & Instant Reset**: Switch between English, Kannada (`ಕನ್ನಡ`), and Hindi (`हिन्दी`), or click **Reset Demo Data** anytime to restore the initial SQLite dataset.

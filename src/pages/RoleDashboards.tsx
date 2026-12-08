@@ -1,813 +1,624 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
-  Award,
   Building2,
+  Calendar,
   CheckCircle2,
-  Clock,
-  Droplets,
-  QrCode,
+  HeartHandshake,
+  Lock,
   ShieldCheck,
   UserCheck,
-  Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { AppPageRoute } from './LandingPage';
+import { evaluateDonorEligibility } from '../lib/compatibility';
+import type { DonorRecord, HospitalRecord, InventoryItem, SosRequestRecord } from '../types';
+import type { AppRoute } from './LandingPage';
 
-export const DonorDashboard: React.FC<{ onNavigate: (r: AppPageRoute) => void }> = ({
-  onNavigate,
-}) => {
-  const { apiFetch } = useAuth();
-  const [bundle, setBundle] = useState<any>(null);
-  const [sosList, setSosList] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [msg, setMsg] = useState<string | null>(null);
+interface RoleDashboardsProps {
+  onNavigate: (route: AppRoute) => void;
+  onOpenSosModal: () => void;
+  onOpenHelper: () => void;
+}
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [meData, sosRes] = await Promise.all([
-        apiFetch('/api/donors/me'),
-        fetch('/api/sos').then((r) => r.json()),
-      ]);
-      setBundle(meData);
-      setSosList(
-        (sosRes.requests || []).filter((r: any) => !['Fulfilled', 'Cancelled'].includes(r.status))
-      );
-    } catch {
-      // ignore if not donor
-    } finally {
-      setLoading(false);
-    }
-  }, [apiFetch]);
+export function RoleDashboards({ onNavigate, onOpenSosModal, onOpenHelper }: RoleDashboardsProps) {
+  const { user, apiFetch, refreshUser, dataVersion, bumpDataVersion } = useAuth();
+  const [sosList, setSosList] = useState<SosRequestRecord[]>([]);
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
+  const [adminOverview, setAdminOverview] = useState<{
+    hospitals: HospitalRecord[];
+    donors: DonorRecord[];
+  } | null>(null);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (!user) return;
+    let active = true;
+    apiFetch<{ requests: SosRequestRecord[] }>('/api/sos')
+      .then((res) => {
+        if (active) setSosList(res.requests);
+      })
+      .catch(() => {});
 
-  const toggleAvailability = async () => {
-    if (!bundle?.donor) return;
-    const next = !bundle.donor.isAvailable;
-    await apiFetch('/api/donors/me', {
-      method: 'PATCH',
-      body: JSON.stringify({ isAvailable: next }),
-    });
-    setMsg(`Availability updated to ${next ? 'Active' : 'Paused'}.`);
-    load();
-  };
+    if (user.role === 'hospital' && user.hospital) {
+      apiFetch<{ items: InventoryItem[] }>(`/api/inventory?hospitalId=${user.hospital.id}`)
+        .then((res) => {
+          if (active) setInventory(res.items);
+        })
+        .catch(() => {});
+    }
 
-  if (loading) return <div className="text-sm text-slate-500 p-6">Loading Donor Dashboard...</div>;
-  if (!bundle?.donor) {
+    if (user.role === 'admin') {
+      apiFetch<{ hospitals: HospitalRecord[]; donors: DonorRecord[] }>('/api/admin/overview')
+        .then((res) => {
+          if (active) setAdminOverview(res);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [user, apiFetch, dataVersion]);
+
+  if (!user) {
     return (
-      <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">
-        This workspace is tailored for Donor accounts. Use the navigation to search blood or view your role workspace.
+      <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
+        <h2 className="text-lg font-bold text-[#172554]">Sign in to access your role dashboard</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Choose any of the 4 1-Click Demo roles or sign in with email to manage your workspace.
+        </p>
+        <button
+          type="button"
+          onClick={() => onNavigate('auth')}
+          className="mt-4 rounded-lg bg-[#172554] px-4 py-2 text-sm font-semibold text-white hover:bg-slate-900"
+        >
+          Go to Login
+        </button>
       </div>
     );
   }
 
-  const { donor, history, certificates, appointments, qrIdentity, intervalGuidance } = bundle;
+  // Donor Actions
+  const handleToggleDonorAvailability = async () => {
+    if (!user.donor) return;
+    setError('');
+    try {
+      await apiFetch('/api/donor/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ isAvailable: !user.donor.isAvailable }),
+      });
+      await refreshUser();
+      bumpDataVersion();
+      setStatusMessage(
+        !user.donor.isAvailable ? 'Status updated to Available for SOS alerts.' : 'Status set to Resting / Unavailable.',
+      );
+    } catch (err: any) {
+      setError(err?.message || 'Unable to update availability.');
+    }
+  };
+
+  const handleToggleDirectContact = async () => {
+    if (!user.donor) return;
+    setError('');
+    try {
+      await apiFetch('/api/donor/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ allowDirectContact: !user.donor.allowDirectContact }),
+      });
+      await refreshUser();
+      bumpDataVersion();
+      setStatusMessage(
+        !user.donor.allowDirectContact
+          ? 'Direct contact visibility enabled in search.'
+          : 'Privacy masking enabled: contact hidden until you accept an SOS.',
+      );
+    } catch (err: any) {
+      setError(err?.message || 'Unable to update privacy setting.');
+    }
+  };
+
+  // Admin Verify Action
+  const handleVerifyToggle = async (targetType: 'hospital' | 'donor', targetId: number, nextVerified: boolean) => {
+    setError('');
+    try {
+      await apiFetch('/api/admin/verify', {
+        method: 'PATCH',
+        body: JSON.stringify({ targetType, targetId, isVerified: nextVerified }),
+      });
+      setStatusMessage(`${targetType === 'hospital' ? 'Blood bank' : 'Donor'} verification updated.`);
+      bumpDataVersion();
+    } catch (err: any) {
+      setError(err?.message || 'Verification update failed.');
+    }
+  };
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end">
         <div>
-          <h1 className="font-display text-2xl font-bold text-[#172554]">Donor Dashboard</h1>
-          <p className="mt-1 text-xs text-slate-600">
-            Blood Group <strong className="text-[#C62828]">{donor.bloodGroup}</strong> ·{' '}
-            {donor.city}, {donor.state} · Badge: <strong>{donor.badgeTier}</strong>
-          </p>
+          <div className="text-xs font-semibold text-slate-500">
+            {user.role === 'donor'
+              ? 'Donor Workspace'
+              : user.role === 'patient'
+                ? 'Patient / Requester Workspace'
+                : user.role === 'hospital'
+                  ? 'Hospital / Blood Bank Workspace'
+                  : 'System Admin Console'}
+            <span aria-hidden="true"> · </span>
+            <span>{user.city}</span>
+          </div>
+          <h1 className="mt-1 text-2xl font-bold text-[#172554]">Welcome, {user.fullName}</h1>
         </div>
-        <button
-          type="button"
-          onClick={toggleAvailability}
-          className={`rounded-lg px-4 py-2 text-xs font-semibold text-white transition-colors ${
-            donor.isAvailable ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-slate-600 hover:bg-slate-700'
-          }`}
-        >
-          {donor.isAvailable ? 'Availability: Active (Click to Pause)' : 'Availability: Paused'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onOpenHelper}
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-[#172554] hover:text-[#172554] whitespace-nowrap"
+          >
+            Eligibility & Compatibility
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSosModal}
+            className="rounded-lg bg-[#C62828] px-4 py-2 text-xs font-semibold text-white hover:bg-red-800 whitespace-nowrap"
+          >
+            Trigger Emergency SOS
+          </button>
+        </div>
       </div>
 
-      {msg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
-          {msg}
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-[#C62828]">
+          {error}
+        </div>
+      )}
+      {statusMessage && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-[#16A34A]">
+          {statusMessage}
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs text-slate-500">Total Donations</p>
-          <p className="mt-1 font-mono text-2xl font-bold text-[#172554] tabular-nums">
-            {donor.totalDonations}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs text-slate-500">Contribution Points</p>
-          <p className="mt-1 font-mono text-2xl font-bold text-[#172554] tabular-nums">
-            {donor.points}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs text-slate-500">Verification Status</p>
-          <p className="mt-1 text-sm font-bold text-slate-900">
-            {donor.isVerified ? 'Verified Account' : 'Pending Review'}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs text-slate-500">Interval Reminder</p>
-          <p className="mt-1 text-sm font-bold text-slate-900">
-            {intervalGuidance.standardIntervalMet
-              ? '90-Day Interval Met'
-              : `${intervalGuidance.daysUntilNextReminder} days remaining`}
-          </p>
-        </div>
-      </div>
+      {/* 1. DONOR DASHBOARD */}
+      {user.role === 'donor' && user.donor && (() => {
+        const elig = evaluateDonorEligibility({
+          age: user.donor.age,
+          weightKg: user.donor.weightKg,
+          lastDonationDate: user.donor.lastDonationDate,
+        });
+        const openSos = sosList.filter((s) => s.status !== 'Fulfilled');
 
-      <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
-        {intervalGuidance.disclaimer}
-      </div>
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* QR Donor Identity */}
-        <div className="lg:col-span-4 rounded-xl border border-slate-200 bg-white p-5 space-y-3 text-center">
-          <div className="flex items-center justify-center gap-2 text-[#172554]">
-            <QrCode className="h-4 w-4" />
-            <h2 className="font-display text-base font-bold">Verified Donor QR ID</h2>
-          </div>
-          {qrIdentity?.qrDataUrl && (
-            <img
-              src={qrIdentity.qrDataUrl}
-              alt="LifeLink Donor QR Code"
-              className="mx-auto h-44 w-44 rounded-lg border border-slate-200 p-2"
-            />
-          )}
-          <p className="font-mono text-xs text-slate-600">{qrIdentity?.token}</p>
-          <p className="text-[11px] text-slate-500">
-            Public scans only show verification status &amp; blood group—never your address or phone.
-          </p>
-        </div>
-
-        {/* Active SOS Matches */}
-        <div className="lg:col-span-8 rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-base font-bold text-[#172554]">
-              Active Emergency Requests
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('sos')}
-              className="text-xs font-semibold text-[#C62828] hover:underline"
-            >
-              Open Full SOS Board &rarr;
-            </button>
-          </div>
-          {sosList.length === 0 ? (
-            <p className="text-xs text-slate-500">No active SOS dispatches right now.</p>
-          ) : (
-            <div className="space-y-2.5">
-              {sosList.slice(0, 4).map((r) => (
+        return (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-xl border border-slate-200 bg-white p-5">
+                <div className="text-xs font-medium text-slate-500">Blood Group</div>
+                <div className="mt-2 font-mono text-3xl font-bold text-[#C62828]">{user.donor.bloodGroup}</div>
+                <div className="mt-1 text-xs text-slate-500">{user.donor.rarePhenotype || 'Standard registry'}</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white p-5">
+                <div className="text-xs font-medium text-slate-500">Total Donations</div>
+                <div className="mt-2 font-mono text-3xl font-bold text-[#172554] tabular-nums">
+                  {user.donor.totalDonations}
+                </div>
+                <div className="mt-1 font-mono text-xs text-slate-500">
+                  Last: {user.donor.lastDonationDate || 'None logged'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white p-5">
+                <div className="text-xs font-medium text-slate-500">Eligibility Status</div>
                 <div
-                  key={r.id}
-                  className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-3.5 flex flex-wrap items-center justify-between gap-3"
+                  className={`mt-2 text-lg font-bold ${elig.eligible ? 'text-[#16A34A]' : 'text-[#D97706]'}`}
                 >
+                  {elig.eligible ? 'Eligible Today' : `Wait ${elig.daysRemaining}d`}
+                </div>
+                <div className="mt-1 font-mono text-xs text-slate-500">Next date: {elig.nextEligibleDate}</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white p-5">
+                <div className="text-xs font-medium text-slate-500">SOS Alerts Active</div>
+                <div className="mt-2 font-mono text-3xl font-bold text-[#172554] tabular-nums">{openSos.length}</div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('sos')}
+                  className="mt-1 text-xs font-semibold text-[#C62828] hover:underline"
+                >
+                  Review SOS Board →
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <HeartHandshake className="h-5 w-5 text-[#C62828]" />
+                  <h2 className="text-base font-bold text-[#172554]">Availability & Contact Privacy</h2>
+                </div>
+
+                <div className="flex items-center justify-between border-t border-slate-100 pt-4">
                   <div>
-                    <p className="text-xs font-mono font-bold text-[#C62828]">
-                      {r.requestCode} · {r.requiredBloodGroup} {r.componentRequired}
-                    </p>
-                    <p className="text-sm font-semibold text-slate-900">{r.hospitalName}</p>
-                    <p className="text-xs text-slate-500">
-                      {r.hospitalCity} · {r.emergencyLevel} Urgency
-                    </p>
+                    <div className="text-sm font-semibold text-slate-900">Donor Availability Status</div>
+                    <div className="text-xs text-slate-500">
+                      Currently: <strong className="text-slate-800">{user.donor.isAvailable ? 'Available' : 'Unavailable'}</strong>
+                    </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => onNavigate('sos')}
-                    className="rounded-lg bg-[#172554] px-3 py-1.5 text-xs font-semibold text-white"
+                    onClick={handleToggleDonorAvailability}
+                    className={`rounded-lg px-4 py-2 text-xs font-semibold text-white whitespace-nowrap ${
+                      user.donor.isAvailable ? 'bg-[#16A34A] hover:bg-emerald-700' : 'bg-slate-600 hover:bg-slate-700'
+                    }`}
                   >
-                    Respond
+                    {user.donor.isAvailable ? 'Set Unavailable' : 'Set Available'}
                   </button>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
 
-      {/* Certificates & History */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <Award className="h-4 w-4 text-[#C62828]" />
-            <h3 className="font-display text-base font-bold text-[#172554]">
-              Digital Certificates &amp; Milestones
-            </h3>
-          </div>
-          {certificates.length === 0 ? (
-            <p className="text-xs text-slate-500">
-              Verified donations logged by blood bank staff will generate digital certificates here.
-            </p>
-          ) : (
-            certificates.map((c: any) => (
-              <div key={c.id} className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-3 text-xs">
-                <p className="font-mono font-bold text-[#172554]">{c.certificateCode}</p>
-                <p className="mt-0.5 font-semibold text-slate-900">{c.milestoneTitle}</p>
-                <p className="text-slate-500">Issued by {c.issuedBy}</p>
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-base font-bold text-[#172554]">
-              Appointments &amp; Donation History
-            </h3>
-            <button
-              type="button"
-              onClick={() => onNavigate('camps')}
-              className="text-xs font-semibold text-[#172554] hover:underline"
-            >
-              Book Camp Slot
-            </button>
-          </div>
-          {appointments.map((a: any) => (
-            <div key={a.id} className="text-xs border-b border-slate-100 pb-2">
-              <span className="font-semibold capitalize">{a.appointmentType.replace('_', ' ')}</span> ·{' '}
-              <span className="font-mono">{new Date(a.scheduledAt).toLocaleString()}</span> ·{' '}
-              <span className="text-emerald-700 font-semibold">{a.status}</span>
-            </div>
-          ))}
-          {history.map((h: any) => (
-            <div key={h.id} className="text-xs border-b border-slate-100 pb-2">
-              <span className="font-semibold">{h.componentType}</span> ({h.unitsDonated} unit) ·{' '}
-              <span className="font-mono">{h.donationDate}</span> · Verified by {h.verifiedByStaff}
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-};
-
-export const PatientDashboard: React.FC<{
-  onNavigate: (r: AppPageRoute) => void;
-  onOpenSos: () => void;
-}> = ({ onNavigate, onOpenSos }) => {
-  const { user, token } = useAuth();
-  const [requests, setRequests] = useState<any[]>([]);
-
-  useEffect(() => {
-    const headers: Record<string, string> = {};
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-    fetch('/api/sos', { headers })
-      .then((r) => r.json())
-      .then((d) => setRequests(d.requests || []))
-      .catch(() => {});
-  }, [token]);
-
-  const myRequests = requests.filter((r) => r.requesterUserId === user?.id);
-
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="font-display text-2xl font-bold text-[#172554]">
-            Patient &amp; Requester Workspace
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Search verified blood bank components, submit emergency SOS requests, and track live responses
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => onNavigate('search')}
-            className="rounded-lg bg-[#172554] px-4 py-2 text-xs font-semibold text-white"
-          >
-            Search Compatible Blood
-          </button>
-          <button
-            type="button"
-            onClick={onOpenSos}
-            className="rounded-lg bg-[#C62828] px-4 py-2 text-xs font-semibold text-white"
-          >
-            Dispatch Emergency SOS
-          </button>
-        </div>
-      </div>
-
-      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-        <h2 className="font-display text-base font-bold text-[#172554]">
-          Your Submitted Emergency Requests ({myRequests.length})
-        </h2>
-        {myRequests.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            You have not submitted an Emergency SOS request yet. Use the SOS button if urgent blood is required.
-          </p>
-        ) : (
-          myRequests.map((r) => (
-            <div
-              key={r.id}
-              className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-4 flex flex-wrap items-center justify-between gap-3"
-            >
-              <div>
-                <p className="font-mono text-xs font-bold text-[#C62828]">{r.requestCode}</p>
-                <p className="text-sm font-bold text-slate-900">
-                  {r.requiredBloodGroup} {r.componentRequired} · {r.hospitalName}
-                </p>
-              </div>
-              <span className="text-xs font-semibold text-[#172554]">{r.status}</span>
-            </div>
-          ))
-        )}
-      </div>
-    </div>
-  );
-};
-
-export const HospitalDashboard: React.FC<{
-  onNavigate: (r: AppPageRoute) => void;
-  onOpenSos: () => void;
-}> = ({ onNavigate, onOpenSos }) => {
-  const { apiFetch } = useAuth();
-  const [data, setData] = useState<any>(null);
-  const [staffName, setStaffName] = useState('');
-  const [staffRole, setStaffRole] = useState('');
-  const [staffEmail, setStaffEmail] = useState('');
-  const [msg, setMsg] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const d = await apiFetch('/api/hospital/overview');
-      setData(d);
-    } catch {
-      // ignore
-    }
-  }, [apiFetch]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const addStaff = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await apiFetch('/api/hospital/staff', {
-      method: 'POST',
-      body: JSON.stringify({ name: staffName, role: staffRole, email: staffEmail }),
-    });
-    setStaffName('');
-    setStaffRole('');
-    setStaffEmail('');
-    setMsg('Authorized staff member added.');
-    load();
-  };
-
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="font-display text-2xl font-bold text-[#172554]">Hospital Operations</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            {data?.hospital?.name || 'Hospital Transfusion Desk'} ·{' '}
-            {data?.hospital?.isVerified ? 'Verified Facility' : 'Pending Verification'}
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => onNavigate('inventory')}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800"
-          >
-            View Blood Bank Stock
-          </button>
-          <button
-            type="button"
-            onClick={onOpenSos}
-            className="rounded-lg bg-[#C62828] px-4 py-2 text-xs font-semibold text-white"
-          >
-            Create Hospital SOS
-          </button>
-        </div>
-      </div>
-
-      {msg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
-          {msg}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-          <h2 className="font-display text-base font-bold text-[#172554]">
-            Active Emergency Dispatches ({(data?.requests || []).length})
-          </h2>
-          {(data?.requests || []).slice(0, 6).map((r: any) => (
-            <div key={r.id} className="border-b border-slate-100 pb-2.5 text-xs flex justify-between">
-              <div>
-                <span className="font-mono font-bold text-[#C62828]">{r.requestCode}</span> ·{' '}
-                <strong>{r.requiredBloodGroup}</strong> {r.componentRequired} ({r.unitsRequired}u) —{' '}
-                {r.patientName}
-              </div>
-              <span className="font-semibold text-[#172554]">{r.status}</span>
-            </div>
-          ))}
-        </div>
-
-        <form
-          onSubmit={addStaff}
-          className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 space-y-3"
-        >
-          <h2 className="font-display text-base font-bold text-[#172554]">
-            Authorized Hospital Staff
-          </h2>
-          <div className="space-y-1.5 text-xs">
-            {(data?.hospital?.authorizedStaff || []).map((s: any, idx: number) => (
-              <div key={idx} className="flex justify-between border-b border-slate-100 pb-1">
-                <span className="font-semibold">{s.name}</span>
-                <span className="text-slate-500">{s.role}</span>
-              </div>
-            ))}
-          </div>
-          <div className="pt-2 space-y-2 border-t border-slate-100">
-            <input
-              type="text"
-              required
-              value={staffName}
-              onChange={(e) => setStaffName(e.target.value)}
-              placeholder="Staff Full Name"
-              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-            />
-            <input
-              type="text"
-              required
-              value={staffRole}
-              onChange={(e) => setStaffRole(e.target.value)}
-              placeholder="Role (e.g. Blood Bank Liaison)"
-              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-            />
-            <input
-              type="email"
-              required
-              value={staffEmail}
-              onChange={(e) => setStaffEmail(e.target.value)}
-              placeholder="Staff Email"
-              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-            />
-            <button
-              type="submit"
-              className="w-full rounded-lg bg-[#172554] py-2 text-xs font-semibold text-white"
-            >
-              Add Authorized Staff
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-};
-
-export const BloodBankDashboard: React.FC<{ onNavigate: (r: AppPageRoute) => void }> = ({
-  onNavigate,
-}) => {
-  const { user, apiFetch } = useAuth();
-  const [donorId, setDonorId] = useState('1');
-  const [comp, setComp] = useState('Red Blood Cells');
-  const [msg, setMsg] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-
-  const logDonation = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setMsg(null);
-    setErr(null);
-    try {
-      const data = await apiFetch(`/api/donors/${donorId}/donations`, {
-        method: 'POST',
-        body: JSON.stringify({ componentType: comp }),
-      });
-      setMsg(`Donation recorded and Certificate ${data.certificate.certificateCode} issued.`);
-    } catch (e: any) {
-      setErr(e.message);
-    }
-  };
-
-  return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-[#172554]">
-          Blood Bank Operations Dashboard
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          {user?.bloodBankProfile?.name || user?.fullName} · Component inventory, expiry alerts, SOS fulfillment, and donor collection verification
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <button
-          type="button"
-          onClick={() => onNavigate('inventory')}
-          className="rounded-xl border border-slate-200 bg-white p-5 text-left hover:border-[#172554]"
-        >
-          <Droplets className="h-5 w-5 text-[#C62828]" />
-          <h2 className="mt-3 font-display text-base font-bold text-[#172554]">
-            Manage Component Inventory
-          </h2>
-          <p className="mt-1 text-xs text-slate-600">
-            Add batches, clear expired stock, and dispatch facility transfers.
-          </p>
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate('sos')}
-          className="rounded-xl border border-slate-200 bg-white p-5 text-left hover:border-[#172554]"
-        >
-          <AlertTriangle className="h-5 w-5 text-amber-600" />
-          <h2 className="mt-3 font-display text-base font-bold text-[#172554]">
-            Incoming SOS Escalations
-          </h2>
-          <p className="mt-1 text-xs text-slate-600">
-            Verify hospital requests and update fulfillment status.
-          </p>
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate('camps')}
-          className="rounded-xl border border-slate-200 bg-white p-5 text-left hover:border-[#172554]"
-        >
-          <Users className="h-5 w-5 text-[#172554]" />
-          <h2 className="mt-3 font-display text-base font-bold text-[#172554]">
-            Donation Camp Scheduling
-          </h2>
-          <p className="mt-1 text-xs text-slate-600">
-            Create community drives and monitor slot bookings.
-          </p>
-        </button>
-      </div>
-
-      <form
-        onSubmit={logDonation}
-        className="max-w-xl rounded-xl border border-slate-200 bg-white p-5 space-y-3"
-      >
-        <h3 className="font-display text-base font-bold text-[#172554]">
-          Record Verified Clinical Donation &amp; Issue Certificate
-        </h3>
-        {msg && <p className="text-xs text-emerald-700 font-semibold">{msg}</p>}
-        {err && <p className="text-xs text-red-700 font-semibold">{err}</p>}
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Donor ID #</label>
-            <input
-              type="number"
-              min={1}
-              value={donorId}
-              onChange={(e) => setDonorId(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Component</label>
-            <select
-              value={comp}
-              onChange={(e) => setComp(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option>Whole Blood</option>
-              <option>Red Blood Cells</option>
-              <option>Plasma</option>
-              <option>Platelets</option>
-            </select>
-          </div>
-        </div>
-        <button
-          type="submit"
-          className="rounded-lg bg-[#172554] px-4 py-2 text-xs font-semibold text-white"
-        >
-          Verify Collection &amp; Issue Certificate
-        </button>
-      </form>
-    </div>
-  );
-};
-
-export const AdminDashboard: React.FC = () => {
-  const { apiFetch } = useAuth();
-  const [data, setData] = useState<any>(null);
-  const [tab, setTab] = useState<'verifications' | 'sos' | 'users' | 'audit'>('verifications');
-  const [msg, setMsg] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const d = await apiFetch('/api/admin/overview');
-      setData(d);
-    } catch {
-      // ignore
-    }
-  }, [apiFetch]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const verifyEntity = async (entityType: string, id: number, isVerified: boolean) => {
-    await apiFetch(`/api/admin/verify/${entityType}/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isVerified }),
-    });
-    setMsg(`Updated ${entityType} #${id} verification status.`);
-    load();
-  };
-
-  const toggleSuspicious = async (id: number, current: boolean) => {
-    await apiFetch(`/api/admin/sos/${id}/flag`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        isFlaggedSuspicious: !current,
-        flagReason: !current ? 'Flagged for administrative review' : '',
-      }),
-    });
-    setMsg(`Updated SOS #${id} review status.`);
-    load();
-  };
-
-  const toggleUserActive = async (id: number, current: boolean) => {
-    await apiFetch(`/api/admin/users/${id}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isActive: !current }),
-    });
-    load();
-  };
-
-  if (!data) return <div className="p-6 text-sm text-slate-500">Loading Admin Console...</div>;
-
-  const m = data.metrics;
-
-  return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-[#172554]">
-          Platform Administration &amp; Governance
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Entity verification, suspicious SOS triage, account oversight, and immutable audit logs
-        </p>
-      </div>
-
-      {msg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
-          {msg}
-        </div>
-      )}
-
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        {[
-          { label: 'Total Users', value: m.totalUsers },
-          { label: 'Verified Donors', value: `${m.verifiedDonors} / ${m.totalDonors}` },
-          { label: 'Hospitals & Banks', value: `${m.registeredHospitals} / ${m.registeredBloodBanks}` },
-          { label: 'Active / Completed SOS', value: `${m.activeRequests} / ${m.completedRequests}` },
-        ].map((k) => (
-          <div key={k.label} className="rounded-xl border border-slate-200 bg-white p-4">
-            <p className="text-xs text-slate-500">{k.label}</p>
-            <p className="mt-1 font-mono text-xl font-bold text-[#172554] tabular-nums">
-              {k.value}
-            </p>
-          </div>
-        ))}
-      </div>
-
-      <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 w-fit">
-        {(
-          [
-            { id: 'verifications', label: 'Verifications' },
-            { id: 'sos', label: 'SOS Review' },
-            { id: 'users', label: 'User Accounts' },
-            { id: 'audit', label: 'Audit Logs' },
-          ] as const
-        ).map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            className={`rounded-md px-3.5 py-1.5 text-xs font-semibold ${
-              tab === t.id ? 'bg-white text-[#172554] shadow-sm' : 'text-slate-600'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      {tab === 'verifications' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-            <h2 className="font-display text-sm font-bold text-[#172554]">Donors</h2>
-            {data.donors.map((d: any) => (
-              <div key={d.id} className="flex items-center justify-between text-xs border-b border-slate-100 pb-2">
-                <div>
-                  <span className="font-semibold">{d.fullName}</span> ({d.bloodGroup} · {d.city})
+                <div className="flex items-center justify-between border-t border-slate-100 pt-4">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                      <Lock className="h-4 w-4 text-slate-500" />
+                      <span>Direct Contact Privacy</span>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {user.donor.allowDirectContact
+                        ? 'Direct contact visible in search'
+                        : 'Masked until you accept an SOS request'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleToggleDirectContact}
+                    className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    {user.donor.allowDirectContact ? 'Enable Masking' : 'Allow Direct'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => verifyEntity('donor', d.id, !d.isVerified)}
-                  className={`rounded px-2.5 py-1 font-semibold ${
-                    d.isVerified ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'
-                  }`}
-                >
-                  {d.isVerified ? 'Verified' : 'Verify Donor'}
-                </button>
               </div>
-            ))}
-          </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-            <h2 className="font-display text-sm font-bold text-[#172554]">
-              Hospitals &amp; Blood Banks
-            </h2>
-            {data.hospitals.map((h: any) => (
-              <div key={`h-${h.id}`} className="flex items-center justify-between text-xs border-b border-slate-100 pb-2">
-                <span>Hospital: {h.name}</span>
-                <button
-                  type="button"
-                  onClick={() => verifyEntity('hospital', h.id, !h.isVerified)}
-                  className="rounded px-2.5 py-1 font-semibold bg-slate-100 text-[#172554]"
-                >
-                  {h.isVerified ? 'Verified' : 'Approve'}
-                </button>
-              </div>
-            ))}
-            {data.bloodBanks.map((b: any) => (
-              <div key={`b-${b.id}`} className="flex items-center justify-between text-xs border-b border-slate-100 pb-2">
-                <span>Blood Bank: {b.name}</span>
-                <button
-                  type="button"
-                  onClick={() => verifyEntity('blood_bank', b.id, !b.isVerified)}
-                  className="rounded px-2.5 py-1 font-semibold bg-slate-100 text-[#172554]"
-                >
-                  {b.isVerified ? 'Verified' : 'Approve'}
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
-      {tab === 'sos' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-          {data.requests.map((r: any) => (
-            <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-2.5 text-xs">
-              <div>
-                <span className="font-mono font-bold">{r.requestCode}</span> · {r.hospitalName} ·{' '}
-                {r.requiredBloodGroup} ({r.status})
+              <div className="rounded-xl border border-slate-200 bg-white p-6">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <h2 className="text-base font-bold text-[#172554]">Recent SOS Alerts</h2>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('sos')}
+                    className="text-xs font-semibold text-[#C62828] hover:underline"
+                  >
+                    Open SOS Board
+                  </button>
+                </div>
+                <div className="mt-3 divide-y divide-slate-100">
+                  {openSos.slice(0, 3).map((s) => (
+                    <div key={s.id} className="flex items-center justify-between py-3 text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-[#C62828]">{s.bloodGroup}</span>
+                        <span className="mx-1.5 text-slate-300">·</span>
+                        <span className="font-semibold text-slate-900">{s.hospitalName}</span>
+                        <div className="text-slate-500">
+                          {s.requestCode} · {s.unitsRequired} unit(s) · {s.urgency}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('sos')}
+                        className="rounded-md bg-slate-100 px-2.5 py-1.5 font-semibold text-[#172554] hover:bg-slate-200"
+                      >
+                        Respond
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 2. PATIENT / REQUESTER DASHBOARD */}
+      {user.role === 'patient' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="text-xs font-medium text-slate-500">My Broadcast SOS Requests</div>
+              <div className="mt-2 font-mono text-3xl font-bold text-[#172554] tabular-nums">
+                {sosList.filter((s) => s.requesterUserId === user.id).length}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">Tracked across SQLite lifecycle</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="text-xs font-medium text-slate-500">Donors Responding</div>
+              <div className="mt-2 font-mono text-3xl font-bold text-[#16A34A] tabular-nums">
+                {sosList
+                  .filter((s) => s.requesterUserId === user.id)
+                  .reduce((acc, s) => acc + s.responses.filter((r) => r.status === 'accepted').length, 0)}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">Contacts unlocked upon acceptance</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between">
+              <div className="text-xs font-medium text-slate-500">Quick Actions</div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('search')}
+                  className="rounded-lg bg-[#172554] px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-900"
+                >
+                  Search Banks & Donors
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSosModal}
+                  className="rounded-lg bg-[#C62828] px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-800"
+                >
+                  New SOS
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-6">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2">
+                <UserCheck className="h-5 w-5 text-[#172554]" />
+                <h2 className="text-base font-bold text-[#172554]">Your SOS Requests & Accepted Donor Contacts</h2>
               </div>
               <button
                 type="button"
-                onClick={() => toggleSuspicious(r.id, r.isFlaggedSuspicious)}
-                className={`rounded px-3 py-1 font-semibold ${
-                  r.isFlaggedSuspicious
-                    ? 'bg-red-100 text-red-800'
-                    : 'border border-slate-300 text-slate-700'
-                }`}
+                onClick={() => onNavigate('sos')}
+                className="text-xs font-semibold text-[#C62828] hover:underline"
               >
-                {r.isFlaggedSuspicious ? 'Flagged Suspicious (Clear)' : 'Flag for Review'}
+                Manage All SOS →
               </button>
             </div>
-          ))}
+            <div className="mt-4 divide-y divide-slate-100">
+              {sosList
+                .filter((s) => s.requesterUserId === user.id)
+                .map((s) => (
+                  <div key={s.id} className="py-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-mono text-xs font-bold text-[#172554]">{s.requestCode}</span>
+                        <span className="mx-2 text-slate-300">·</span>
+                        <span className="text-sm font-bold text-slate-900">
+                          {s.patientName} ({s.bloodGroup}, {s.unitsRequired}u)
+                        </span>
+                        <div className="text-xs text-slate-500">{s.hospitalName}</div>
+                      </div>
+                      <span className="font-mono text-xs font-semibold text-[#D97706]">{s.status}</span>
+                    </div>
+                    {s.responses.filter((r) => r.status === 'accepted').length > 0 && (
+                      <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-[#16A34A]">
+                        {s.responses
+                          .filter((r) => r.status === 'accepted')
+                          .map((r) => (
+                            <div key={r.id}>
+                              Accepted by <strong>{r.donorName || r.donorHandle}</strong> · Phone:{' '}
+                              <span className="font-mono font-semibold">{r.donorPhone || 'Shared'}</span>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+            </div>
+          </div>
         </div>
       )}
 
-      {tab === 'users' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-2.5">
-          {data.users.map((u: any) => (
-            <div key={u.id} className="flex items-center justify-between border-b border-slate-100 pb-2 text-xs">
-              <div>
-                <strong>{u.fullName}</strong> ({u.email}) · <span className="uppercase">{u.role}</span>
+      {/* 3. HOSPITAL / BLOOD BANK DASHBOARD */}
+      {user.role === 'hospital' && user.hospital && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="text-xs font-medium text-slate-500">Total Stock Units</div>
+              <div className="mt-2 font-mono text-3xl font-bold text-[#172554] tabular-nums">
+                {inventory.reduce((acc, i) => acc + i.units, 0)}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">{inventory.length} active batches</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="text-xs font-medium text-slate-500">Low Stock Alerts</div>
+              <div className="mt-2 font-mono text-3xl font-bold text-[#C62828] tabular-nums">
+                {inventory.filter((i) => i.isLowStock).length}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">Batches at 4 units or fewer</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="text-xs font-medium text-slate-500">Expiring Within 7 Days</div>
+              <div className="mt-2 font-mono text-3xl font-bold text-[#D97706] tabular-nums">
+                {inventory.filter((i) => i.isExpiringSoon).length}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">Prioritize FIFO dispatch</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between">
+              <div className="text-xs font-medium text-slate-500">Bank Status</div>
+              <div className="mt-1 text-sm font-bold text-[#16A34A]">
+                {user.hospital.isVerified ? 'Verified Blood Center' : 'Pending Verification'}
+              </div>
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('inventory')}
+                  className="rounded-lg bg-[#172554] px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-900"
+                >
+                  Manage Stock
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('camps')}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Publish Camp
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-6">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2">
+                <Building2 className="h-5 w-5 text-[#172554]" />
+                <h2 className="text-base font-bold text-[#172554]">{user.hospital.name} — Inventory Snapshot</h2>
               </div>
               <button
                 type="button"
-                onClick={() => toggleUserActive(u.id, u.isActive)}
-                className={`rounded px-2.5 py-1 font-semibold ${
-                  u.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
-                }`}
+                onClick={() => onNavigate('inventory')}
+                className="text-xs font-semibold text-[#C62828] hover:underline"
               >
-                {u.isActive ? 'Active' : 'Suspended'}
+                Open Full Inventory Manager →
               </button>
             </div>
-          ))}
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500">
+                    <th className="py-2 font-semibold">Group</th>
+                    <th className="py-2 font-semibold">Component</th>
+                    <th className="py-2 font-semibold text-right">Units</th>
+                    <th className="py-2 font-semibold text-right">Expiry</th>
+                    <th className="py-2 font-semibold text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {inventory.map((item) => (
+                    <tr key={item.id}>
+                      <td className="py-2.5 font-mono font-bold text-[#C62828]">{item.bloodGroup}</td>
+                      <td className="py-2.5 text-slate-700">{item.component}</td>
+                      <td className="py-2.5 text-right font-mono font-semibold tabular-nums">{item.units}</td>
+                      <td className="py-2.5 text-right font-mono text-slate-500 tabular-nums">{item.expiryDate}</td>
+                      <td className="py-2.5 text-right font-semibold">
+                        {item.isLowStock ? (
+                          <span className="text-[#C62828]">Low Stock</span>
+                        ) : item.isExpiringSoon ? (
+                          <span className="text-[#D97706]">Expiring Soon</span>
+                        ) : (
+                          <span className="text-[#16A34A]">Nominal</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 
-      {tab === 'audit' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-2 text-xs">
-          {data.auditLogs.map((log: any) => (
-            <div key={log.id} className="flex flex-wrap justify-between border-b border-slate-100 pb-1.5">
-              <span>
-                <span className="font-mono font-bold text-[#172554]">{log.action}</span> ·{' '}
-                {log.entityType} ({log.entityId}) · {log.actorEmail}
-              </span>
-              <span className="font-mono text-slate-400">
-                {new Date(log.createdAt).toLocaleString()}
-              </span>
+      {/* 4. SYSTEM ADMIN DASHBOARD */}
+      {user.role === 'admin' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="text-xs font-medium text-slate-500">Registered Blood Banks</div>
+              <div className="mt-2 font-mono text-3xl font-bold text-[#172554] tabular-nums">
+                {adminOverview?.hospitals.length ?? 0}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                {adminOverview?.hospitals.filter((h) => !h.isVerified).length ?? 0} pending verification
+              </div>
             </div>
-          ))}
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="text-xs font-medium text-slate-500">Registered Donors</div>
+              <div className="mt-2 font-mono text-3xl font-bold text-[#172554] tabular-nums">
+                {adminOverview?.donors.length ?? 0}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                {adminOverview?.donors.filter((d) => !d.isVerified).length ?? 0} pending review
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="text-xs font-medium text-slate-500">Open Emergencies</div>
+              <div className="mt-2 font-mono text-3xl font-bold text-[#C62828] tabular-nums">
+                {sosList.filter((s) => s.status !== 'Fulfilled').length}
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('sos')}
+                className="mt-1 text-xs font-semibold text-[#172554] hover:underline"
+              >
+                Inspect SOS Queue →
+              </button>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between">
+              <div className="text-xs font-medium text-slate-500">Platform Telemetry</div>
+              <button
+                type="button"
+                onClick={() => onNavigate('analytics')}
+                className="mt-3 rounded-lg bg-[#172554] px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-900"
+              >
+                View Analytics Charts
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-white p-6">
+              <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
+                <ShieldCheck className="h-5 w-5 text-[#172554]" />
+                <h2 className="text-base font-bold text-[#172554]">Blood Bank Verification Queue</h2>
+              </div>
+              <div className="mt-3 divide-y divide-slate-100">
+                {(adminOverview?.hospitals ?? []).map((h) => (
+                  <div key={h.id} className="flex items-center justify-between gap-3 py-3 text-xs">
+                    <div>
+                      <div className="font-bold text-slate-900">{h.name}</div>
+                      <div className="text-slate-500">
+                        {h.city} · <span className="font-mono tabular-nums">{h.totalUnits ?? 0} units</span> ·{' '}
+                        <span className={h.isVerified ? 'text-[#16A34A] font-semibold' : 'text-[#D97706] font-semibold'}>
+                          {h.isVerified ? 'Verified' : 'Pending Review'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleVerifyToggle('hospital', h.id, !h.isVerified)}
+                      className={`rounded-lg px-3 py-1.5 font-semibold whitespace-nowrap ${
+                        h.isVerified
+                          ? 'border border-slate-300 text-slate-700 hover:bg-slate-50'
+                          : 'bg-[#16A34A] text-white hover:bg-emerald-700'
+                      }`}
+                    >
+                      {h.isVerified ? 'Revoke' : 'Verify Bank'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-6">
+              <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
+                <CheckCircle2 className="h-5 w-5 text-[#172554]" />
+                <h2 className="text-base font-bold text-[#172554]">Donor Verification Queue</h2>
+              </div>
+              <div className="mt-3 max-h-80 divide-y divide-slate-100 overflow-y-auto">
+                {(adminOverview?.donors ?? []).map((d) => (
+                  <div key={d.id} className="flex items-center justify-between gap-3 py-3 text-xs">
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        {d.fullName || d.maskedHandle} (<span className="font-mono text-[#C62828]">{d.bloodGroup}</span>)
+                      </div>
+                      <div className="text-slate-500">
+                        {d.city} · {d.rarePhenotype || 'Standard'} ·{' '}
+                        <span className={d.isVerified ? 'text-[#16A34A] font-semibold' : 'text-[#D97706] font-semibold'}>
+                          {d.isVerified ? 'Verified' : 'Pending'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleVerifyToggle('donor', d.id, !d.isVerified)}
+                      className={`rounded-lg px-3 py-1.5 font-semibold whitespace-nowrap ${
+                        d.isVerified
+                          ? 'border border-slate-300 text-slate-700 hover:bg-slate-50'
+                          : 'bg-[#16A34A] text-white hover:bg-emerald-700'
+                      }`}
+                    >
+                      {d.isVerified ? 'Revoke' : 'Verify Donor'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
   );
-};
+}

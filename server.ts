@@ -2,11 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
-import { ensureDatabaseSeeded } from './src/db/seed.ts';
-import authRoutes from './src/routes/auth.ts';
-import bloodRoutes from './src/routes/blood.ts';
-import communityRoutes from './src/routes/community.ts';
-import sosRoutes from './src/routes/sos.ts';
+import { createApiRouter } from './src/server/apiRouter.ts';
+import { initializeDatabase } from './src/server/sqliteDb.ts';
 
 dotenv.config();
 
@@ -16,23 +13,11 @@ const PORT = Number(process.env.PORT) || 3000;
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// Lightweight health check
-app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'lifelink' });
-});
+// Initialize and seed local SQLite file immediately on server startup
+initializeDatabase();
 
-// Lazily ensure demonstration data is seeded on first API interaction
-app.use('/api', async (_req, _res, next) => {
-  await ensureDatabaseSeeded();
-  next();
-});
+app.use('/api', createApiRouter());
 
-app.use('/api/auth', authRoutes);
-app.use('/api/sos', sosRoutes);
-app.use('/api', bloodRoutes);
-app.use('/api', communityRoutes);
-
-// Global API error handler
 app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error('Unhandled API error:', err);
   res.status(err?.status || 500).json({
@@ -59,7 +44,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`LifeLink server running on http://0.0.0.0:${PORT}`);
+    console.log(`LifeLink local SQLite server running on http://0.0.0.0:${PORT}`);
   });
 }
 

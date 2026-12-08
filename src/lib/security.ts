@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
+import type { UserRole } from '../types';
 
 const FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 
@@ -27,9 +28,8 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 
 export interface SessionJwtPayload {
   userId: number;
-  uid: string;
   email: string;
-  role: string;
+  role: UserRole;
 }
 
 export function signSessionToken(payload: SessionJwtPayload): string {
@@ -40,11 +40,7 @@ export function verifySessionToken(token: string): SessionJwtPayload {
   return jwt.verify(token, getJwtSecret()) as SessionJwtPayload;
 }
 
-export function generateOtpCode(): string {
-  return String(crypto.randomInt(100000, 999999));
-}
-
-export function sanitizeText(value: unknown, maxLen = 500): string {
+export function sanitizeText(value: unknown, maxLen = 400): string {
   if (typeof value !== 'string') return '';
   return value.replace(/[<>]/g, '').trim().slice(0, maxLen);
 }

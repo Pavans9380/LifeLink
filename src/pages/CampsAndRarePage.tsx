@@ -1,393 +1,375 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Calendar, Droplets, MapPin, Plus, ShieldCheck, Users } from 'lucide-react';
-import { LeafletMap } from '../components/LeafletMap';
+import React, { useEffect, useState } from 'react';
+import { Calendar, CheckCircle2, Lock, MapPin, Plus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import type { DonationCamp, DonorRecord } from '../types';
 
-export const DonationCampsView: React.FC = () => {
-  const { user, apiFetch } = useAuth();
-  const [camps, setCamps] = useState<any[]>([]);
+export function CampsAndRarePage({
+  onOpenSosModal,
+  onGoAuth,
+}: {
+  onOpenSosModal: () => void;
+  onGoAuth: () => void;
+}) {
+  const { user, apiFetch, dataVersion, bumpDataVersion } = useAuth();
+  const [tab, setTab] = useState<'camps' | 'rare'>('camps');
+  const [camps, setCamps] = useState<DonationCamp[]>([]);
+  const [rareDonors, setRareDonors] = useState<DonorRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const [feedback, setFeedback] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState('');
+  const [error, setError] = useState('');
+  const [rareImgError, setRareImgError] = useState(false);
 
+  // Publish camp form (hospital/admin)
+  const [showNewCamp, setShowNewCamp] = useState(false);
   const [title, setTitle] = useState('');
   const [city, setCity] = useState('Bengaluru');
-  const [venueAddress, setVenueAddress] = useState('');
-  const [startTime, setStartTime] = useState(
-    new Date(Date.now() + 72 * 3600_000).toISOString().slice(0, 16)
-  );
-  const [endTime, setEndTime] = useState(
-    new Date(Date.now() + 80 * 3600_000).toISOString().slice(0, 16)
-  );
-  const [totalSlots, setTotalSlots] = useState(60);
-
-  const canCreate = user && ['blood_bank', 'hospital', 'admin'].includes(user.role);
-
-  const loadCamps = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/camps');
-      const data = await res.json();
-      setCamps(data.camps || []);
-    } catch {
-      setError('Unable to load donation camps.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [venue, setVenue] = useState('');
+  const [campDate, setCampDate] = useState(() => {
+    const d = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000);
+    return d.toISOString().slice(0, 10);
+  });
+  const [totalSlots, setTotalSlots] = useState(80);
 
   useEffect(() => {
-    loadCamps();
-  }, [loadCamps]);
-
-  const handleCreateCamp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setFeedback(null);
-    try {
-      await apiFetch('/api/camps', {
-        method: 'POST',
-        body: JSON.stringify({ title, city, venueAddress, startTime, endTime, totalSlots }),
+    let active = true;
+    setLoading(true);
+    Promise.all([
+      apiFetch<{ camps: DonationCamp[] }>('/api/camps'),
+      apiFetch<{ donors: DonorRecord[] }>('/api/rare-donors'),
+    ])
+      .then(([campRes, rareRes]) => {
+        if (!active) return;
+        setCamps(campRes.camps);
+        setRareDonors(rareRes.donors);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
       });
-      setTitle('');
-      setVenueAddress('');
-      setFeedback('Donation camp published.');
-      loadCamps();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
+    return () => {
+      active = false;
+    };
+  }, [apiFetch, dataVersion]);
 
-  const handleBook = async (campId: number, appointmentType: 'donation_slot' | 'volunteer') => {
-    setError(null);
-    setFeedback(null);
+  const handleRsvp = async (campId: number) => {
+    setError('');
+    setFeedback('');
     if (!user) {
-      setError('Please sign in to book a donation slot or volunteer shift.');
+      onGoAuth();
       return;
     }
     try {
-      await apiFetch(`/api/camps/${campId}/book`, {
+      const res = await apiFetch<{ hasRsvped: boolean }>(`/api/camps/${campId}/rsvp`, {
         method: 'POST',
-        body: JSON.stringify({ appointmentType }),
       });
-      setFeedback(
-        appointmentType === 'volunteer'
-          ? 'Volunteer registration confirmed!'
-          : 'Donation slot booked! Check your dashboard appointments.'
-      );
-      loadCamps();
+      setFeedback(res.hasRsvped ? 'Camp slot reserved in your schedule.' : 'Camp reservation cancelled.');
+      bumpDataVersion();
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'Unable to update RSVP.');
     }
   };
 
+  const handleCreateCamp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setFeedback('');
+    try {
+      await apiFetch('/api/camps', {
+        method: 'POST',
+        body: JSON.stringify({ title, city, venue, campDate, totalSlots }),
+      });
+      setTitle('');
+      setVenue('');
+      setShowNewCamp(false);
+      setFeedback('New blood donation camp published.');
+      bumpDataVersion();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to publish camp.');
+    }
+  };
+
+  const canPublishCamp = user && ['hospital', 'admin'].includes(user.role);
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-[#172554]">
-          Blood Donation Camps &amp; Volunteer Drives
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Reserve voluntary donor slots, register camp volunteers, and inspect verified venue maps
-        </p>
+      <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end">
+        <div>
+          <h1 className="text-2xl font-bold text-[#172554]">Donation Camps & Rare Blood Network</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Reserve slots at upcoming local blood drives or coordinate Bombay (Oh), Rh-null, O-, and AB- registries.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex rounded-lg bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setTab('camps')}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                tab === 'camps' ? 'bg-white text-[#172554] shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Donation Camps ({camps.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('rare')}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                tab === 'rare' ? 'bg-white text-[#172554] shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Rare Blood Network ({rareDonors.length})
+            </button>
+          </div>
+
+          {canPublishCamp && tab === 'camps' && (
+            <button
+              type="button"
+              onClick={() => setShowNewCamp((s) => !s)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#172554] px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-900 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Publish Camp</span>
+            </button>
+          )}
+        </div>
       </div>
 
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-[#C62828]">
+          {error}
+        </div>
+      )}
       {feedback && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800">
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-[#16A34A]">
           {feedback}
         </div>
       )}
-      {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
-          {error}
-        </div>
-      )}
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-7 space-y-4">
-          {loading ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-6 text-xs text-slate-500">
-              Loading camps...
-            </div>
-          ) : (
-            camps.map((camp) => (
-              <div key={camp.id} className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                  <span className="flex items-center gap-1.5">
-                    <Calendar className="h-3.5 w-3.5" />
-                    {new Date(camp.startTime).toLocaleString()}
-                  </span>
-                  <span className="font-mono font-semibold text-[#172554]">
-                    {camp.bookedSlots} / {camp.totalSlots} booked
-                  </span>
-                </div>
-                <h2 className="font-display text-lg font-bold text-slate-900">{camp.title}</h2>
-                <p className="text-xs text-slate-600">{camp.description}</p>
-                <p className="flex items-center gap-1.5 text-xs text-slate-700">
-                  <MapPin className="h-3.5 w-3.5 text-[#C62828]" />
-                  {camp.venueAddress} ({camp.city})
-                </p>
-                <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => handleBook(camp.id, 'donation_slot')}
-                    className="rounded-lg bg-[#C62828] px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-800"
-                  >
-                    Book Donation Slot
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleBook(camp.id, 'volunteer')}
-                    className="rounded-lg border border-[#172554] px-4 py-1.5 text-xs font-semibold text-[#172554] hover:bg-slate-50"
-                  >
-                    Register as Volunteer
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="lg:col-span-5 space-y-5">
-          <LeafletMap
-            center={[12.96, 77.62]}
-            zoom={11}
-            heightClass="h-[320px]"
-            markers={camps.map((c) => ({
-              id: `camp-${c.id}`,
-              lat: c.latitude,
-              lng: c.longitude,
-              title: c.title,
-              subtitle: c.venueAddress,
-              detail: `${c.totalSlots - c.bookedSlots} slots available`,
-              kind: 'camp',
-            }))}
-          />
-
-          {canCreate && (
-            <form
-              onSubmit={handleCreateCamp}
-              className="rounded-xl border border-slate-200 bg-white p-5 space-y-3"
+      {showNewCamp && canPublishCamp && (
+        <form onSubmit={handleCreateCamp} className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+          <h2 className="text-sm font-bold text-[#172554]">Publish New Blood Donation Camp</h2>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Camp Title"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <select
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
             >
-              <h3 className="font-display text-base font-bold text-[#172554]">
-                Organize New Donation Camp
-              </h3>
+              <option value="Bengaluru">Bengaluru</option>
+              <option value="Mysuru">Mysuru</option>
+              <option value="Mangaluru">Mangaluru</option>
+            </select>
+            <input
+              type="text"
+              required
+              value={venue}
+              onChange={(e) => setVenue(e.target.value)}
+              placeholder="Venue address"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <div className="flex gap-2">
               <input
-                type="text"
+                type="date"
                 required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Camp Title"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                value={campDate}
+                onChange={(e) => setCampDate(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs"
               />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  required
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  placeholder="City"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
-                <input
-                  type="number"
-                  min={10}
-                  value={totalSlots}
-                  onChange={(e) => setTotalSlots(Number(e.target.value))}
-                  placeholder="Slots"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
-                />
-              </div>
               <input
-                type="text"
-                required
-                value={venueAddress}
-                onChange={(e) => setVenueAddress(e.target.value)}
-                placeholder="Venue Street Address"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                type="number"
+                min={10}
+                max={400}
+                value={totalSlots}
+                onChange={(e) => setTotalSlots(Number(e.target.value) || 60)}
+                className="w-20 rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs tabular-nums"
               />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="datetime-local"
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-mono"
-                />
-                <input
-                  type="datetime-local"
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-mono"
-                />
-              </div>
-              <button
-                type="submit"
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#172554] py-2 text-xs font-semibold text-white hover:bg-slate-900"
-              >
-                <Plus className="h-4 w-4" />
-                Publish Donation Camp
-              </button>
-            </form>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-};
-
-export const RareBloodNetworkView: React.FC<{ onOpenSos: () => void }> = ({ onOpenSos }) => {
-  const { user, apiFetch } = useAuth();
-  const [rareDonors, setRareDonors] = useState<any[]>([]);
-  const [phenotype, setPhenotype] = useState('Bombay (Oh)');
-  const [notes, setNotes] = useState('');
-  const [msg, setMsg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = async () => {
-    try {
-      const res = await fetch('/api/rare-donors');
-      const data = await res.json();
-      setRareDonors(data.rareDonors || []);
-    } catch {
-      setError('Failed to load rare blood directory.');
-    }
-  };
-
-  useEffect(() => {
-    load();
-  }, []);
-
-  const handleEnroll = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setMsg(null);
-    setError(null);
-    try {
-      await apiFetch('/api/rare-donors/register', {
-        method: 'POST',
-        body: JSON.stringify({ rarePhenotype: phenotype, registryNotes: notes, emergencyOptIn: true }),
-      });
-      setMsg('Rare blood profile submitted for administrator verification.');
-      load();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
-
-  return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="lg:col-span-7 p-6 flex flex-col justify-center">
-          <h1 className="font-display text-2xl font-bold text-[#172554]">
-            Rare Blood Group Network
-          </h1>
-          <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-            Dedicated coordination registry for rare phenotypes including Bombay (Oh), Rh-null, O-, AB-, and Kell-negative profiles. Contact details are shielded and only released through verified hospital or blood bank escalation.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-3">
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={onOpenSos}
+              onClick={() => setShowNewCamp(false)}
+              className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
               className="rounded-lg bg-[#C62828] px-4 py-2 text-xs font-semibold text-white hover:bg-red-800"
             >
-              Escalate Rare Emergency Request
+              Save Camp
             </button>
           </div>
-        </div>
-        <div className="lg:col-span-5">
-          <img
-            src="/src/assets/images/rare_blood_network_1796702637303.jpg"
-            alt="Precision hematology blood typing laboratory"
-            referrerPolicy="no-referrer"
-            className="h-56 w-full object-cover lg:h-full"
-          />
-        </div>
-      </div>
-
-      {msg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800">
-          {msg}
-        </div>
-      )}
-      {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
-          {error}
-        </div>
+        </form>
       )}
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-8 space-y-3">
-          {rareDonors.map((rd) => (
-            <div
-              key={rd.id}
-              className="rounded-xl border border-slate-200 bg-white p-4 flex flex-wrap items-center justify-between gap-4"
-            >
-              <div>
-                <div className="flex items-center gap-2 text-xs text-slate-500">
-                  <span className="font-mono font-bold text-[#C62828]">{rd.bloodGroup}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{rd.rarePhenotype}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{rd.city}, {rd.state}</span>
-                </div>
-                <p className="mt-1 text-sm font-bold text-slate-900">{rd.displayName}</p>
-                <p className="text-xs text-slate-600">{rd.registryNotes}</p>
-              </div>
-              <div className="text-right text-xs">
-                <span className={rd.verifiedByAdmin ? 'font-semibold text-emerald-700' : 'text-amber-700'}>
-                  {rd.verifiedByAdmin ? 'Admin Verified' : 'Pending Review'}
-                </span>
-                <p className="mt-0.5 text-[11px] text-slate-500">
-                  {rd.isAvailable ? 'Emergency Alert Active' : 'Paused'}
-                </p>
-              </div>
-            </div>
+      {loading ? (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white" />
           ))}
         </div>
+      ) : tab === 'camps' ? (
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+          {camps.map((c) => {
+            const pct = Math.min(100, Math.round((c.bookedSlots / Math.max(1, c.totalSlots)) * 100));
+            return (
+              <div key={c.id} className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
+                <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100">
+                  <img
+                    src={c.imageUrl}
+                    alt={c.title}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <div className="flex flex-1 flex-col justify-between p-5">
+                  <div>
+                    <div className="text-xs text-slate-500">
+                      <span>{c.city}</span>
+                      <span aria-hidden="true"> · </span>
+                      <span className="font-mono tabular-nums">{c.campDate}</span>
+                      <span aria-hidden="true"> · </span>
+                      <span className="font-mono tabular-nums">
+                        {c.startTime}–{c.endTime}
+                      </span>
+                    </div>
+                    <h2 className="mt-1.5 text-base font-bold text-slate-900">{c.title}</h2>
+                    <p className="mt-1 text-xs font-medium text-[#172554]">{c.organizer}</p>
+                    <div className="mt-2 flex items-start gap-1.5 text-xs text-slate-600">
+                      <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span>{c.venue}</span>
+                    </div>
+                  </div>
 
-        <div className="lg:col-span-4">
-          {user?.role === 'donor' ? (
-            <form
-              onSubmit={handleEnroll}
-              className="rounded-xl border border-slate-200 bg-white p-5 space-y-3"
-            >
-              <div className="flex items-center gap-2">
-                <Droplets className="h-4 w-4 text-[#C62828]" />
-                <h2 className="font-display text-base font-bold text-[#172554]">
-                  Join Rare Donor Registry
-                </h2>
+                  <div className="mt-4 space-y-3 border-t border-slate-100 pt-4">
+                    <div>
+                      <div className="flex justify-between text-xs">
+                        <span className="text-slate-500">Capacity</span>
+                        <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                          {c.bookedSlots} / {c.totalSlots} slots ({pct}%)
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                        <div className="h-full bg-[#172554]" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleRsvp(c.id)}
+                      className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+                        c.hasRsvped
+                          ? 'border border-emerald-300 bg-emerald-50 text-[#16A34A] hover:bg-emerald-100'
+                          : 'bg-[#172554] text-white hover:bg-slate-900'
+                      }`}
+                    >
+                      {c.hasRsvped ? (
+                        <>
+                          <CheckCircle2 className="h-4 w-4" />
+                          <span>Reserved (Click to Cancel)</span>
+                        </>
+                      ) : (
+                        <>
+                          <Calendar className="h-4 w-4" />
+                          <span>{user ? '1-Click Reserve Slot' : 'Sign In to RSVP'}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
               </div>
-              <input
-                type="text"
-                value={phenotype}
-                onChange={(e) => setPhenotype(e.target.value)}
-                placeholder="Phenotype (e.g. Bombay Oh, AB-)"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-              <textarea
-                rows={3}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Screening facility / typing notes"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-              <button
-                type="submit"
-                className="w-full rounded-lg bg-[#172554] py-2 text-xs font-semibold text-white hover:bg-slate-900"
-              >
-                Register Rare Profile
-              </button>
-            </form>
-          ) : (
-            <div className="rounded-xl border border-slate-200 bg-white p-5 text-xs text-slate-600 space-y-2">
-              <ShieldCheck className="h-5 w-5 text-[#172554]" />
-              <p className="font-semibold text-slate-900">Protected Workflow</p>
-              <p>
-                Signed-in Donors can enroll rare phenotype records. Hospitals and Blood Banks trigger direct escalation via Emergency SOS.
-              </p>
-            </div>
-          )}
+            );
+          })}
         </div>
-      </div>
+      ) : (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 items-stretch gap-6 rounded-2xl border border-slate-200 bg-white p-6 lg:grid-cols-12">
+            <div className="flex flex-col justify-between lg:col-span-7">
+              <div>
+                <p className="text-xs font-semibold text-[#C62828]">Rare Blood Registry · Karnataka Network</p>
+                <h2 className="mt-2 text-xl font-bold text-[#172554]">
+                  Bombay (Oh), Rh-null, O- & AB- Rare Phenotype Coordination
+                </h2>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                  Patients with Bombay phenotype (hh / Oh) cannot receive standard Group O red cells because of anti-H
+                  antibodies. LifeLink maintains a privacy-masked registry of verified rare donors ready for hospital-coordinated mobilization.
+                </p>
+              </div>
+              <div className="mt-4 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={onOpenSosModal}
+                  className="rounded-lg bg-[#C62828] px-4 py-2 text-xs font-semibold text-white hover:bg-red-800"
+                >
+                  Broadcast Rare Blood SOS
+                </button>
+              </div>
+            </div>
+            <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-100 lg:col-span-5">
+              {!rareImgError ? (
+                <img
+                  src="/src/assets/images/rare_blood_network_1796702637303.jpg"
+                  alt="Hematology rare blood typing laboratory"
+                  referrerPolicy="no-referrer"
+                  onError={() => setRareImgError(true)}
+                  className="h-full w-full object-cover lg:h-full"
+                />
+              ) : (
+                <div className="flex h-48 items-center justify-center text-xs text-slate-500">
+                  Hematology Reference Lab
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {rareDonors.map((d) => (
+              <div key={d.id} className="rounded-xl border border-slate-200 bg-white p-5">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <div className="text-xs font-semibold text-[#C62828]">
+                      {d.rarePhenotype || `Rare Group ${d.bloodGroup}`}
+                    </div>
+                    <h3 className="mt-1 text-base font-bold text-slate-900">
+                      {d.contactRevealed && d.fullName ? d.fullName : d.maskedHandle}
+                    </h3>
+                    <div className="mt-1 text-xs text-slate-500">
+                      {d.area}, {d.city} · {d.isAvailable ? 'Available' : 'Resting'}
+                    </div>
+                  </div>
+                  <div className="font-mono text-xl font-bold text-[#172554]">{d.bloodGroup}</div>
+                </div>
+                <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-xs">
+                  {d.contactRevealed ? (
+                    <span className="font-mono font-semibold text-[#16A34A]">{d.phone}</span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-slate-500">
+                      <Lock className="h-3.5 w-3.5" />
+                      <span>Identity & phone masked until SOS acceptance</span>
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onOpenSosModal}
+                    className="font-semibold text-[#C62828] hover:underline"
+                  >
+                    Alert Donor
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
-};
+}

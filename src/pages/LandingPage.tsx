@@ -1,632 +1,368 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
   ArrowRight,
-  Building2,
   Calendar,
   CheckCircle2,
-  ChevronDown,
   Droplets,
   MapPin,
-  Phone,
-  QrCode,
   Search,
   ShieldCheck,
-  Users,
 } from 'lucide-react';
-import { LanguageCode, useI18n } from '../i18n/translations';
 import { useAuth } from '../context/AuthContext';
+import { useI18n } from '../i18n/translations';
+import { BLOOD_GROUPS, getCompatibleDonorGroups } from '../lib/compatibility';
+import type { BloodGroup, DonationCamp, PortalSummary } from '../types';
 
-export type AppPageRoute =
+export type AppRoute =
   | 'landing'
-  | 'login'
-  | 'register'
+  | 'auth'
+  | 'dashboard'
   | 'search'
-  | 'map'
   | 'sos'
   | 'inventory'
   | 'camps'
-  | 'rare'
-  | 'analytics'
-  | 'assistant'
-  | 'notifications'
-  | 'profile'
-  | 'about'
-  | 'contact'
-  | 'verify-qr'
-  | 'dashboard-donor'
-  | 'dashboard-patient'
-  | 'dashboard-hospital'
-  | 'dashboard-blood-bank'
-  | 'dashboard-admin';
+  | 'analytics';
 
 interface LandingPageProps {
-  onNavigate: (route: AppPageRoute) => void;
-  onOpenSos: () => void;
+  onNavigate: (route: AppRoute) => void;
+  onOpenSosModal: () => void;
+  onOpenHelper: () => void;
 }
 
-const FAQS = [
-  {
-    q: 'How does LifeLink verify blood donor medical eligibility?',
-    a: 'LifeLink tracks self-reported donation dates and sends interval reminders, but never declares a donor medically eligible automatically. Final hemoglobin, vitals, and infectious disease screening are always performed by qualified blood bank medical personnel.',
-  },
-  {
-    q: 'Is my residential address or phone number exposed publicly?',
-    a: 'No. Public donor search and map views only display approximate city/zone circles and anonymized donor handles. Contact coordination happens exclusively through verified SOS and blood bank escalation workflows.',
-  },
-  {
-    q: 'Why does component type matter when searching for blood?',
-    a: 'Red Blood Cells, Whole Blood, Plasma (FFP), Platelets, and Cryoprecipitate follow distinct clinical ABO compatibility rules. For instance, AB is the universal plasma donor while O- is the universal red cell donor.',
-  },
-  {
-    q: 'What happens immediately after submitting an Emergency SOS?',
-    a: 'The system validates against duplicate requests, issues a unique SOS tracking ID, notifies compatible available donors within range, alerts the nearest participating blood banks, and tracks responses across seven live stages.',
-  },
-];
-
-export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate, onOpenSos }) => {
-  const { t, lang, setLang } = useI18n();
-  const { user } = useAuth();
-  const [summary, setSummary] = useState<any>(null);
-  const [openFaq, setOpenFaq] = useState<number | null>(0);
-  const [qrInput, setQrInput] = useState('');
+export function LandingPage({ onNavigate, onOpenSosModal, onOpenHelper }: LandingPageProps) {
+  const { apiFetch, dataVersion } = useAuth();
+  const { t } = useI18n();
+  const [summary, setSummary] = useState<PortalSummary | null>(null);
+  const [camps, setCamps] = useState<DonationCamp[]>([]);
+  const [selectedRecipient, setSelectedRecipient] = useState<BloodGroup>('A+');
+  const [heroImgError, setHeroImgError] = useState(false);
+  const [campImgError, setCampImgError] = useState(false);
 
   useEffect(() => {
-    fetch('/api/public/summary')
-      .then((r) => r.json())
-      .then((data) => setSummary(data))
+    let active = true;
+    Promise.all([
+      apiFetch<PortalSummary>('/api/summary'),
+      apiFetch<{ camps: DonationCamp[] }>('/api/camps'),
+    ])
+      .then(([sumRes, campRes]) => {
+        if (!active) return;
+        setSummary(sumRes);
+        setCamps(campRes.camps.slice(0, 2));
+      })
       .catch(() => {});
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [apiFetch, dataVersion]);
 
-  const stats = summary?.stats || {
-    verifiedDonors: 0,
-    registeredBloodBanks: 0,
-    totalUnitsAvailable: 0,
-    activeEmergencyRequests: 0,
-  };
-
-  const roleRoute: AppPageRoute =
-    user?.role === 'donor'
-      ? 'dashboard-donor'
-      : user?.role === 'hospital'
-        ? 'dashboard-hospital'
-        : user?.role === 'blood_bank'
-          ? 'dashboard-blood-bank'
-          : user?.role === 'admin'
-            ? 'dashboard-admin'
-            : 'dashboard-patient';
+  const compatibleDonors = getCompatibleDonorGroups(selectedRecipient);
+  const unitsLookup = new Map((summary?.unitsByGroup ?? []).map((u) => [u.bloodGroup, u.units]));
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
-      {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-4">
-          <button
-            type="button"
-            onClick={() => onNavigate('landing')}
-            className="font-display text-xl font-extrabold tracking-tight text-[#172554] whitespace-nowrap shrink-0"
-          >
-            {t('brand')}
-          </button>
-
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-            <button
-              type="button"
-              onClick={() => onNavigate('search')}
-              className="hover:text-[#172554] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
-            >
-              {t('navFindBlood')}
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('sos')}
-              className="hover:text-[#C62828] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
-            >
-              {t('navEmergencySos')}
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('map')}
-              className="hover:text-[#172554] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
-            >
-              {t('navBloodBanks')}
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('camps')}
-              className="hover:text-[#172554] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
-            >
-              {t('navCamps')}
-            </button>
-          </nav>
-
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => onNavigate(user ? roleRoute : 'login')}
-              className="rounded-lg bg-[#172554] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-900 transition-colors whitespace-nowrap shrink-0"
-            >
-              {user ? t('navDashboard') : t('navSignIn')}
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Hero Section */}
-      <section className="mx-auto max-w-7xl px-6 pt-10 pb-12">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-3 text-xs text-slate-500">
-          <div className="flex items-center gap-2">
-            <span>Clinical Blood Coordination Network</span>
-            <span aria-hidden="true">·</span>
-            <span>Demonstration Dataset Active</span>
-          </div>
-          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
-            {(['en', 'kn', 'hi'] as LanguageCode[]).map((code) => (
-              <button
-                key={code}
-                type="button"
-                onClick={() => setLang(code)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  lang === code
-                    ? 'bg-white text-[#172554] shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+    <div className="space-y-12 pb-12">
+      {/* Hero Split */}
+      <section className="mx-auto max-w-7xl px-4 pt-8 sm:px-6 lg:px-8">
+        <div className="grid grid-cols-1 items-stretch gap-8 lg:grid-cols-12">
+          <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-6 sm:p-10 lg:col-span-7">
+            <div>
+              <p className="text-xs font-semibold tracking-wide text-[#172554]">
+                Local-First Coordination · ABO/Rh Verified · Privacy Masked
+              </p>
+              <h1
+                className="mt-3 font-display font-bold tracking-tight text-[#172554]"
+                style={{ fontSize: 'clamp(2.1rem, 3.6vw, 3.25rem)', lineHeight: 1.12, textWrap: 'balance' }}
               >
-                {code === 'en' ? 'English' : code === 'kn' ? 'ಕನ್ನಡ' : 'हिन्दी'}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-stretch">
-          <div className="lg:col-span-6 flex flex-col justify-center">
-            <h1
-              className="font-display font-extrabold tracking-tight text-[#172554]"
-              style={{ fontSize: 'clamp(2.25rem, 4vw, 3.75rem)', lineHeight: 1.08, textWrap: 'balance' }}
-            >
-              {t('heroTitle')}
-            </h1>
-            <p className="mt-5 max-w-xl text-base leading-relaxed text-slate-600">
-              {t('heroSubtitle')}
-            </p>
-
-            <div className="mt-8 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={onOpenSos}
-                className="flex items-center gap-2 rounded-lg bg-[#C62828] px-5 py-3 text-sm font-semibold text-white hover:bg-red-800 transition-colors whitespace-nowrap shrink-0"
-              >
-                <AlertTriangle className="h-4 w-4" />
-                <span>{t('ctaEmergencySos')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('search')}
-                className="flex items-center gap-2 rounded-lg bg-[#172554] px-5 py-3 text-sm font-semibold text-white hover:bg-slate-900 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Search className="h-4 w-4" />
-                <span>{t('ctaFindBlood')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('register')}
-                className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-              >
-                <span>{t('ctaBecomeDonor')}</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
+                {t('heroTitle')}
+              </h1>
+              <p className="mt-4 max-w-2xl text-base leading-relaxed text-slate-600">
+                {t('heroSubtitle')}
+              </p>
             </div>
 
-            <p className="mt-6 text-xs text-slate-500 max-w-lg">{t('clinicalNotice')}</p>
+            <div className="mt-8 space-y-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={onOpenSosModal}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#C62828] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-red-800 whitespace-nowrap"
+                >
+                  <AlertTriangle className="h-4 w-4" />
+                  <span>{t('triggerSos')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('search')}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#172554] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-slate-900 whitespace-nowrap"
+                >
+                  <Search className="h-4 w-4" />
+                  <span>{t('findDonorsCta')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenHelper}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 transition-colors hover:border-[#172554] hover:text-[#172554] whitespace-nowrap"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  <span>{t('offlineHelper')}</span>
+                </button>
+              </div>
+              <p className="text-xs text-slate-500">{t('privacyNote')}</p>
+            </div>
           </div>
 
-          <div className="lg:col-span-6">
-            <div className="relative h-full min-h-[280px] overflow-hidden rounded-xl border border-slate-200 bg-slate-900">
+          <div className="relative min-h-[260px] overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 lg:col-span-5">
+            {!heroImgError ? (
               <img
                 src="/src/assets/images/hero_lifelink_care_1796702636784.jpg"
-                alt="LifeLink clinical blood coordination and emergency dispatch center"
+                alt="Hospital blood bank clinical coordination center"
                 referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).style.display = 'none';
-                }}
+                onError={() => setHeroImgError(true)}
+                className="h-full w-full object-cover lg:h-full"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent" />
-              <div className="absolute bottom-5 left-5 right-5 text-white">
-                <p className="text-xs font-medium text-slate-200">
-                  Real-time Blood Bank &amp; Hospital Coordination
-                </p>
-                <p className="mt-1 text-sm font-semibold">
-                  Component-verified stock · Privacy-first donor matching · 24/7 SOS escalation
-                </p>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center bg-slate-100 p-8 text-center">
+                <Droplets className="h-10 w-10 text-[#C62828]" />
+                <p className="mt-3 text-sm font-semibold text-[#172554]">LifeLink Clinical Blood Coordination</p>
               </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Full-Width 4-Column Live Statistics Strip */}
-        <div className="mt-10 grid grid-cols-2 gap-4 lg:grid-cols-4">
-          {[
-            { label: t('statDonors'), value: stats.verifiedDonors, icon: ShieldCheck },
-            { label: t('statBanks'), value: stats.registeredBloodBanks, icon: Building2 },
-            { label: t('statUnits'), value: stats.totalUnitsAvailable, icon: Droplets },
-            { label: t('statRequests'), value: stats.activeEmergencyRequests, icon: Activity },
-          ].map((stat) => (
-            <div
-              key={stat.label}
-              className="rounded-xl border border-slate-200 bg-white px-5 py-4 flex items-center justify-between"
-            >
-              <div>
-                <p className="text-xs font-medium text-slate-500">{stat.label}</p>
-                <p className="mt-1 font-mono text-2xl font-bold text-[#172554] tabular-nums">
-                  {stat.value}
-                </p>
-              </div>
-              <stat.icon className="h-5 w-5 text-slate-400" />
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* How It Works */}
-      <section className="border-t border-slate-200 bg-white py-14">
-        <div className="mx-auto max-w-7xl px-6">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <h2 className="font-display text-2xl font-bold text-[#172554] sm:text-3xl">
-                {t('howItWorksTitle')}
-              </h2>
-              <p className="mt-2 text-sm text-slate-600 max-w-2xl">
-                Built around clinical component compatibility, rapid hospital escalation, and verified blood bank fulfillment.
+            )}
+            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/85 via-slate-950/45 to-transparent p-6 text-white">
+              <p className="text-xs font-semibold text-slate-200">Verified Regional Network</p>
+              <p className="mt-1 text-sm font-medium leading-snug text-white">
+                Real-time inventory tracking across Bengaluru, Mysuru, and Mangaluru blood centers.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('rare')}
-              className="text-sm font-semibold text-[#C62828] hover:underline whitespace-nowrap"
-            >
-              Explore Rare Blood Network &rarr;
-            </button>
           </div>
+        </div>
 
-          <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-3">
-            {[
-              {
-                num: '01. Component-Verified Search',
-                desc: 'Filter by blood group, specific component (Whole Blood, PRBC, Plasma, Platelets, Cryoprecipitate), city, and distance radius with automated clinical compatibility.',
-              },
-              {
-                num: '02. Multi-Channel Emergency SOS',
-                desc: 'Dispatch critical requests with hospital verification, notify eligible nearby donors without exposing private home addresses, and track 7 live fulfillment stages.',
-              },
-              {
-                num: '03. Verified Blood Bank Fulfillment',
-                desc: 'Hospitals and blood banks coordinate live stock batches, monitor expiry thresholds, transfer units between facilities, and issue QR-verifiable donor certificates.',
-              },
-            ].map((step) => (
-              <div key={step.num} className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-6">
-                <h3 className="font-display text-lg font-bold text-[#172554]">{step.num}</h3>
-                <p className="mt-2.5 text-sm leading-relaxed text-slate-600">{step.desc}</p>
-              </div>
-            ))}
+        {/* Full-Width 4-Column KPI Strip */}
+        <div className="mt-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <div className="text-xs font-medium text-slate-500">{t('liveUnitsLabel')}</div>
+            <div className="mt-2 font-mono text-3xl font-bold text-[#172554] tabular-nums">
+              {summary ? summary.totalUnits : '--'}
+            </div>
+            <div className="mt-1 text-xs text-[#16A34A]">Ready across 8 ABO/Rh groups</div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <div className="text-xs font-medium text-slate-500">{t('activeDonorsLabel')}</div>
+            <div className="mt-2 font-mono text-3xl font-bold text-[#172554] tabular-nums">
+              {summary ? summary.activeDonors : '--'}
+            </div>
+            <div className="mt-1 text-xs text-slate-500">Privacy-masked until SOS acceptance</div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <div className="text-xs font-medium text-slate-500">{t('hospitalsLabel')}</div>
+            <div className="mt-2 font-mono text-3xl font-bold text-[#172554] tabular-nums">
+              {summary ? summary.verifiedHospitals : '--'}
+            </div>
+            <div className="mt-1 text-xs text-slate-500">Licensed component banks</div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <div className="text-xs font-medium text-slate-500">{t('openSosLabel')}</div>
+            <div className="mt-2 font-mono text-3xl font-bold text-[#C62828] tabular-nums">
+              {summary ? summary.openSosCount : '--'}
+            </div>
+            <div className="mt-1 text-xs text-slate-500">
+              {summary ? `${summary.fulfilledSosCount} SOS fulfilled in registry` : 'Live emergency board'}
+            </div>
           </div>
         </div>
       </section>
 
-      {/* Blood Group Availability */}
-      <section className="mx-auto max-w-7xl px-6 py-14">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h2 className="font-display text-2xl font-bold text-[#172554] sm:text-3xl">
-              {t('availabilityTitle')}
-            </h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Aggregated live units across verified blood banks (non-expired inventory)
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('inventory')}
-            className="text-sm font-semibold text-[#172554] hover:underline whitespace-nowrap"
-          >
-            View Detailed Component Inventory &rarr;
-          </button>
-        </div>
-
-        <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
-          {(summary?.unitsByGroup || []).map((g: any) => (
+      {/* Interactive Blood Type Compatibility Matrix */}
+      <section className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
+          <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-6 md:flex-row md:items-end">
+            <div>
+              <h2 className="text-xl font-bold text-[#172554] sm:text-2xl">{t('compatTitle')}</h2>
+              <p className="mt-1 text-sm text-slate-600">{t('compatSubtitle')}</p>
+            </div>
             <button
-              key={g.bloodGroup}
               type="button"
               onClick={() => onNavigate('search')}
-              className="rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-[#172554] transition-colors"
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#C62828] hover:underline whitespace-nowrap"
             >
-              <div className="flex items-center justify-between">
-                <span className="font-display text-xl font-extrabold text-[#C62828]">
-                  {g.bloodGroup}
-                </span>
-                <span
-                  className={`text-[11px] font-semibold ${
-                    g.status === 'Available'
-                      ? 'text-emerald-700'
-                      : g.status === 'Low'
-                        ? 'text-amber-700'
-                        : 'text-red-700'
-                  }`}
-                >
-                  {g.status}
-                </span>
-              </div>
-              <p className="mt-3 font-mono text-2xl font-bold text-slate-900 tabular-nums">
-                {g.totalUnits}
-              </p>
-              <p className="text-xs text-slate-500">units · {g.batches} batches</p>
+              <span>Search {selectedRecipient} compatible stock</span>
+              <ArrowRight className="h-4 w-4" />
             </button>
-          ))}
-        </div>
-      </section>
+          </div>
 
-      {/* Nearby Blood Banks & Featured Donation Camps */}
-      <section className="border-t border-slate-200 bg-white py-14">
-        <div className="mx-auto max-w-7xl px-6 grid grid-cols-1 gap-10 lg:grid-cols-12">
-          <div className="lg:col-span-7">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-2xl font-bold text-[#172554]">
-                {t('banksTitle')}
-              </h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('map')}
-                className="text-xs font-semibold text-[#C62828] hover:underline"
-              >
-                Open Interactive Map &rarr;
-              </button>
-            </div>
-            <div className="mt-5 space-y-3">
-              {(summary?.featuredBanks || []).map((b: any) => (
-                <div
-                  key={b.id}
-                  className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                >
-                  <div>
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <span>{b.city}, {b.state}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-emerald-700 font-semibold">Verified Facility</span>
-                    </div>
-                    <h3 className="mt-1 font-display text-base font-bold text-slate-900">
-                      {b.name}
-                    </h3>
-                    <p className="mt-0.5 text-xs text-slate-600">{b.address}</p>
-                  </div>
-                  <div className="text-xs text-slate-600 sm:text-right shrink-0">
-                    <p className="font-mono font-semibold text-slate-800">{b.phone}</p>
-                    <p className="mt-0.5 text-slate-500">{b.operatingHours}</p>
-                  </div>
-                </div>
-              ))}
+          <div className="mt-6">
+            <div className="text-xs font-semibold text-slate-500">Select Patient / Recipient Blood Group</div>
+            <div className="mt-3 grid grid-cols-4 gap-2 sm:grid-cols-8">
+              {BLOOD_GROUPS.map((bg) => {
+                const active = selectedRecipient === bg;
+                return (
+                  <button
+                    key={bg}
+                    type="button"
+                    onClick={() => setSelectedRecipient(bg)}
+                    className={`rounded-lg border px-3 py-2.5 font-mono text-sm font-bold transition-colors ${
+                      active
+                        ? 'border-[#C62828] bg-[#C62828] text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-[#172554]'
+                    }`}
+                  >
+                    {bg}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <div className="lg:col-span-5">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-2xl font-bold text-[#172554]">
-                {t('campsTitle')}
-              </h2>
+          <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
+            {BLOOD_GROUPS.map((donorBg) => {
+              const isMatch = compatibleDonors.includes(donorBg);
+              const stock = unitsLookup.get(donorBg) ?? 0;
+              return (
+                <div
+                  key={donorBg}
+                  className={`rounded-xl border p-4 transition-colors ${
+                    isMatch ? 'border-emerald-300 bg-emerald-50/70' : 'border-slate-200 bg-slate-50/60 opacity-65'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-base font-bold text-slate-900">{donorBg}</span>
+                    {isMatch && <CheckCircle2 className="h-4 w-4 text-[#16A34A]" />}
+                  </div>
+                  <div className="mt-2 font-mono text-xs font-semibold text-slate-700 tabular-nums">
+                    {stock} units
+                  </div>
+                  <div className={`mt-1 text-xs font-medium ${isMatch ? 'text-[#16A34A]' : 'text-slate-500'}`}>
+                    {isMatch ? `Safe for ${selectedRecipient}` : 'Incompatible'}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* Camps & Rare Network Highlights */}
+      <section className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-7">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-4">
+              <div>
+                <h2 className="text-lg font-bold text-[#172554]">Upcoming Blood Donation Camps</h2>
+                <p className="mt-0.5 text-xs text-slate-500">Reserve a slot in 1 click from your account</p>
+              </div>
               <button
                 type="button"
                 onClick={() => onNavigate('camps')}
-                className="text-xs font-semibold text-[#172554] hover:underline"
+                className="text-xs font-semibold text-[#172554] hover:underline whitespace-nowrap"
               >
-                All Camps &rarr;
+                All Camps & Rare Network
               </button>
             </div>
-            <div className="mt-5 overflow-hidden rounded-xl border border-slate-200 bg-[#F8FAFC]">
-              <img
-                src="/src/assets/images/camp_community_drive_1796702637185.jpg"
-                alt="Community voluntary blood donation camp"
-                referrerPolicy="no-referrer"
-                className="h-44 w-full object-cover"
-              />
-              <div className="p-5 space-y-4">
-                {(summary?.featuredCamps || []).map((camp: any) => (
-                  <div
-                    key={camp.id}
-                    className="border-b border-slate-200 pb-3 last:border-b-0 last:pb-0"
-                  >
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <Calendar className="h-3.5 w-3.5" />
-                      <span>{new Date(camp.startTime).toLocaleDateString()}</span>
-                      <span aria-hidden="true">·</span>
+
+            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {camps.map((camp, idx) => (
+                <div key={camp.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                  <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100">
+                    {!campImgError ? (
+                      <img
+                        src={
+                          idx === 0
+                            ? '/src/assets/images/camp_community_drive_1796702637185.jpg'
+                            : '/src/assets/images/rare_blood_network_1796702637303.jpg'
+                        }
+                        alt={camp.title}
+                        referrerPolicy="no-referrer"
+                        onError={() => setCampImgError(true)}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full items-center justify-center text-xs text-slate-500">
+                        Community Blood Drive
+                      </div>
+                    )}
+                  </div>
+                  <div className="p-4">
+                    <div className="text-xs text-slate-500">
                       <span>{camp.city}</span>
+                      <span aria-hidden="true"> · </span>
+                      <span className="font-mono tabular-nums">{camp.campDate}</span>
                     </div>
-                    <h3 className="mt-1 text-sm font-bold text-slate-900">{camp.title}</h3>
-                    <div className="mt-1.5 flex items-center justify-between text-xs text-slate-600">
-                      <span className="font-mono">
-                        {camp.totalSlots - camp.bookedSlots} / {camp.totalSlots} slots open
+                    <h3 className="mt-1 line-clamp-1 text-sm font-bold text-slate-900">{camp.title}</h3>
+                    <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-600">
+                      <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span className="truncate">{camp.venue}</span>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-xs">
+                      <span className="font-mono text-slate-600 tabular-nums">
+                        {camp.bookedSlots}/{camp.totalSlots} booked
                       </span>
                       <button
                         type="button"
                         onClick={() => onNavigate('camps')}
                         className="font-semibold text-[#C62828] hover:underline"
                       >
-                        Book Slot
+                        Reserve Slot
                       </button>
                     </div>
                   </div>
-                ))}
-              </div>
+                </div>
+              ))}
             </div>
           </div>
-        </div>
-      </section>
 
-      {/* Testimonials & QR Donor Check */}
-      <section className="mx-auto max-w-7xl px-6 py-14 grid grid-cols-1 gap-8 lg:grid-cols-12">
-        <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-6">
-          <h2 className="font-display text-xl font-bold text-[#172554]">
-            {t('testimonialsTitle')}
-          </h2>
-          <div className="mt-5 flex flex-col sm:flex-row gap-5 items-start">
-            <img
-              src="/src/assets/images/donor_avatar_portrait_1796702637937.jpg"
-              alt="Priya S., verified voluntary blood donor"
-              referrerPolicy="no-referrer"
-              className="h-20 w-20 rounded-xl object-cover shrink-0 border border-slate-200"
-            />
+          <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-5">
             <div>
-              <p className="text-sm leading-relaxed text-slate-700">
-                "Previously, hospital emergency coordinators spent hours calling separate blood banks during trauma admissions. With LifeLink's component search and verified SOS escalation, our team identified compatible O- units and verified responders in under 15 minutes."
+              <h2 className="text-lg font-bold text-[#172554]">Four-Role Portal & Instant Demo Access</h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Test every workflow locally on SQLite with 1-click demo accounts or create your own profile.
               </p>
-              <div className="mt-3 flex items-center gap-2 text-xs text-slate-500">
-                <span className="font-semibold text-slate-900">Dr. Kavitha Hegde</span>
-                <span aria-hidden="true">·</span>
-                <span>Transfusion Coordinator, Bengaluru</span>
+
+              <div className="mt-5 divide-y divide-slate-200 border-y border-slate-200">
+                <div className="py-3">
+                  <div className="text-sm font-semibold text-slate-900">{t('donorRole')}</div>
+                  <div className="text-xs text-slate-500">
+                    Toggle availability, accept SOS alerts, and control contact visibility.
+                  </div>
+                </div>
+                <div className="py-3">
+                  <div className="text-sm font-semibold text-slate-900">{t('patientRole')}</div>
+                  <div className="text-xs text-slate-500">
+                    Search compatible blood banks, broadcast SOS requests, and track responses.
+                  </div>
+                </div>
+                <div className="py-3">
+                  <div className="text-sm font-semibold text-slate-900">{t('hospitalRole')}</div>
+                  <div className="text-xs text-slate-500">
+                    Update blood stock units, track expirations, and fulfill SOS dispatches.
+                  </div>
+                </div>
+                <div className="py-3">
+                  <div className="text-sm font-semibold text-slate-900">{t('adminRole')}</div>
+                  <div className="text-xs text-slate-500">
+                    Verify blood banks & donors and inspect supply-demand analytics.
+                  </div>
+                </div>
               </div>
+            </div>
+
+            <div className="mt-6 flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={() => onNavigate('auth')}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#172554] px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-900 whitespace-nowrap"
+              >
+                <Calendar className="h-4 w-4" />
+                <span>Open 1-Click Role Login</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('sos')}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:border-[#172554] hover:text-[#172554] whitespace-nowrap"
+              >
+                <span>View SOS Board</span>
+              </button>
             </div>
           </div>
         </div>
-
-        <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-6">
-          <div className="flex items-center gap-2.5">
-            <QrCode className="h-5 w-5 text-[#172554]" />
-            <h2 className="font-display text-xl font-bold text-[#172554]">
-              Verify Donor QR Identity
-            </h2>
-          </div>
-          <p className="mt-2 text-xs text-slate-600">
-            Authorized blood banks and hospitals can inspect a donor's verification status without exposing private contact details.
-          </p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (qrInput.trim()) {
-                window.history.replaceState({}, '', `/?verify=${encodeURIComponent(qrInput.trim())}`);
-                onNavigate('verify-qr');
-              }
-            }}
-            className="mt-4 flex gap-2"
-          >
-            <input
-              type="text"
-              value={qrInput}
-              onChange={(e) => setQrInput(e.target.value)}
-              placeholder="Enter QR token (e.g. LLQR-1-...)"
-              className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono focus:border-[#172554] focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="rounded-lg bg-[#172554] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-900 whitespace-nowrap"
-            >
-              Verify
-            </button>
-          </form>
-        </div>
       </section>
-
-      {/* FAQ Section */}
-      <section className="border-t border-slate-200 bg-white py-14">
-        <div className="mx-auto max-w-4xl px-6">
-          <h2 className="font-display text-2xl font-bold text-[#172554] text-center">
-            {t('faqTitle')}
-          </h2>
-          <div className="mt-6 space-y-3">
-            {FAQS.map((item, i) => (
-              <div key={item.q} className="rounded-xl border border-slate-200 bg-[#F8FAFC]">
-                <button
-                  type="button"
-                  onClick={() => setOpenFaq(openFaq === i ? null : i)}
-                  className="flex w-full items-center justify-between px-5 py-4 text-left text-sm font-semibold text-slate-900"
-                >
-                  <span>{item.q}</span>
-                  <ChevronDown
-                    className={`h-4 w-4 text-slate-500 transition-transform ${
-                      openFaq === i ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-                {openFaq === i && (
-                  <div className="border-t border-slate-200 px-5 py-3 text-sm leading-relaxed text-slate-600">
-                    {item.a}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* Footer */}
-      <footer className="border-t border-slate-200 bg-[#172554] text-slate-200 py-10">
-        <div className="mx-auto max-w-7xl px-6 grid grid-cols-1 gap-8 md:grid-cols-4 text-xs">
-          <div>
-            <p className="font-display text-lg font-extrabold text-white">LifeLink</p>
-            <p className="mt-2 leading-relaxed text-slate-300">
-              Smart Blood Donor &amp; Emergency Blood Availability Portal. Designed with Indian blood banking and data privacy alignment in mind.
-            </p>
-          </div>
-          <div>
-            <p className="font-semibold text-white mb-2">Platform</p>
-            <ul className="space-y-1.5">
-              <li>
-                <button type="button" onClick={() => onNavigate('search')} className="hover:underline">
-                  Blood Availability Search
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => onNavigate('sos')} className="hover:underline">
-                  Emergency SOS Dispatch
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => onNavigate('rare')} className="hover:underline">
-                  Rare Blood Group Network
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => onNavigate('analytics')} className="hover:underline">
-                  Demand Analytics
-                </button>
-              </li>
-            </ul>
-          </div>
-          <div>
-            <p className="font-semibold text-white mb-2">Organization</p>
-            <ul className="space-y-1.5">
-              <li>
-                <button type="button" onClick={() => onNavigate('about')} className="hover:underline">
-                  About Us
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => onNavigate('contact')} className="hover:underline">
-                  Contact &amp; Escalation Desk
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => onNavigate('camps')} className="hover:underline">
-                  Donation Camps
-                </button>
-              </li>
-            </ul>
-          </div>
-          <div>
-            <p className="font-semibold text-white mb-2">Emergency Coordination Desk</p>
-            <p className="flex items-center gap-1.5 text-slate-300">
-              <Phone className="h-3.5 w-3.5" />
-              <span className="font-mono">+91-80-4100-9911</span>
-            </p>
-            <p className="mt-1.5 flex items-center gap-1.5 text-slate-300">
-              <MapPin className="h-3.5 w-3.5" />
-              <span>Bengaluru, Karnataka, India</span>
-            </p>
-            <p className="mt-3 text-[11px] text-slate-400">
-              Requires formal medical and regulatory review prior to clinical production deployment.
-            </p>
-          </div>
-        </div>
-      </footer>
     </div>
   );
-};
+}

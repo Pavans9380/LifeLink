@@ -1,60 +1,33 @@
 import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
-
-export interface MapMarkerPoint {
-  id: string;
-  lat: number;
-  lng: number;
-  title: string;
-  subtitle: string;
-  kind: 'bank' | 'donor' | 'hospital' | 'camp';
-  detail?: string;
-}
+import 'leaflet/dist/leaflet.css';
+import type { DonorRecord, HospitalRecord } from '../types';
 
 interface LeafletMapProps {
-  center: [number, number];
-  zoom?: number;
-  radiusKm?: number;
-  markers: MapMarkerPoint[];
+  donors: DonorRecord[];
+  hospitals: HospitalRecord[];
   heightClass?: string;
 }
 
-const MARKER_COLORS: Record<MapMarkerPoint['kind'], string> = {
-  bank: '#172554',
-  hospital: '#C62828',
-  donor: '#16A34A',
-  camp: '#D97706',
-};
-
-function createPinIcon(kind: MapMarkerPoint['kind']) {
-  const color = MARKER_COLORS[kind];
-  const label = kind === 'bank' ? 'BB' : kind === 'hospital' ? 'SOS' : kind === 'camp' ? 'C' : 'D';
-  return L.divIcon({
-    className: 'lifelink-custom-marker',
-    html: `<div style="display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:9999px;background:${color};color:#fff;font-size:10px;font-weight:700;border:2px solid #fff;box-shadow:0 2px 6px rgba(15,23,42,0.3);">${label}</div>`,
-    iconSize: [28, 28],
-    iconAnchor: [14, 14],
-    popupAnchor: [0, -14],
-  });
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
-export const LeafletMap: React.FC<LeafletMapProps> = ({
-  center,
-  zoom = 11,
-  radiusKm,
-  markers,
-  heightClass = 'h-[420px]',
-}) => {
+export function LeafletMap({ donors, hospitals, heightClass = 'h-[480px]' }: LeafletMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const layerRef = useRef<L.LayerGroup | null>(null);
+  const layerGroupRef = useRef<L.LayerGroup | null>(null);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     const map = L.map(containerRef.current, {
-      center,
-      zoom,
+      center: [12.9716, 77.5946],
+      zoom: 11,
       scrollWheelZoom: false,
     });
 
@@ -63,74 +36,93 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       maxZoom: 18,
     }).addTo(map);
 
-    layerRef.current = L.layerGroup().addTo(map);
+    const group = L.layerGroup().addTo(map);
     mapRef.current = map;
+    layerGroupRef.current = group;
 
     return () => {
       map.remove();
       mapRef.current = null;
-      layerRef.current = null;
+      layerGroupRef.current = null;
     };
   }, []);
 
   useEffect(() => {
     const map = mapRef.current;
-    const layer = layerRef.current;
-    if (!map || !layer) return;
+    const group = layerGroupRef.current;
+    if (!map || !group) return;
 
-    map.setView(center, zoom);
-    layer.clearLayers();
+    group.clearLayers();
+    const coords: Array<[number, number]> = [];
 
-    if (radiusKm && radiusKm > 0) {
-      L.circle(center, {
-        radius: radiusKm * 1000,
-        color: '#172554',
-        fillColor: '#172554',
-        fillOpacity: 0.05,
-        weight: 1.5,
-        dashArray: '4 4',
-      }).addTo(layer);
-    }
-
-    markers.forEach((m) => {
-      if (m.kind === 'donor') {
-        // Privacy zone circle (~800m approximate area) instead of exact home pin
-        L.circle([m.lat, m.lng], {
-          radius: 800,
-          color: '#16A34A',
-          fillColor: '#16A34A',
-          fillOpacity: 0.16,
-          weight: 1.5,
-        })
-          .bindPopup(
-            `<div style="min-width:170px;font-size:12px;">
-              <strong style="color:#0f172a;">${m.title}</strong><br/>
-              <span style="color:#475569;">${m.subtitle}</span><br/>
-              <span style="color:#16a34a;font-size:11px;">Approximate donor zone (privacy protected)</span>
-            </div>`
-          )
-          .addTo(layer);
-      } else {
-        const navUrl = `https://www.google.com/maps/dir/?api=1&destination=${m.lat},${m.lng}`;
-        const marker = L.marker([m.lat, m.lng], { icon: createPinIcon(m.kind) });
-        marker.bindPopup(
-          `<div style="min-width:190px;font-size:12px;line-height:1.45;">
-            <strong style="color:#0f172a;display:block;margin-bottom:2px;">${m.title}</strong>
-            <div style="color:#475569;margin-bottom:4px;">${m.subtitle}</div>
-            ${m.detail ? `<div style="color:#0f172a;font-weight:600;margin-bottom:6px;">${m.detail}</div>` : ''}
-            <a href="${navUrl}" target="_blank" rel="noopener noreferrer" style="color:#c62828;font-weight:600;text-decoration:underline;">Open Navigation &rarr;</a>
-          </div>`
-        );
-        marker.addTo(layer);
-      }
+    hospitals.forEach((h) => {
+      coords.push([h.latitude, h.longitude]);
+      const icon = L.divIcon({
+        className: 'lifelink-pin',
+        html: `<div style="background:#172554;color:#ffffff;border:2px solid #ffffff;border-radius:8px;padding:3px 7px;font-size:11px;font-weight:700;box-shadow:0 2px 6px rgba(15,23,42,0.28);white-space:nowrap;">Bank · ${escapeHtml(String(h.totalUnits ?? 0))}u</div>`,
+        iconSize: [78, 26],
+        iconAnchor: [39, 13],
+      });
+      L.marker([h.latitude, h.longitude], { icon })
+        .bindPopup(
+          `<div style="min-width:200px;font-family:DM Sans,sans-serif;">
+            <div style="font-weight:700;color:#172554;font-size:13px;">${escapeHtml(h.name)}</div>
+            <div style="font-size:11px;color:#475569;margin-top:2px;">${escapeHtml(h.address)}</div>
+            <div style="font-size:11px;color:#0f172a;margin-top:6px;">
+              <strong>Matching stock:</strong> ${escapeHtml(String(h.totalUnits ?? 0))} units · ${escapeHtml(h.isVerified ? 'Verified Bank' : 'Pending Review')}
+            </div>
+            <div style="font-size:11px;color:#172554;margin-top:3px;">${escapeHtml(h.phone)}</div>
+          </div>`,
+        )
+        .addTo(group);
     });
-  }, [center, zoom, radiusKm, markers]);
+
+    donors.forEach((d) => {
+      coords.push([d.latitude, d.longitude]);
+      const bgColor = d.isAvailable ? '#C62828' : '#64748B';
+      const icon = L.divIcon({
+        className: 'lifelink-pin',
+        html: `<div style="background:${bgColor};color:#ffffff;border:2px solid #ffffff;border-radius:9999px;padding:3px 8px;font-size:11px;font-weight:700;font-family:JetBrains Mono,monospace;box-shadow:0 2px 6px rgba(15,23,42,0.28);white-space:nowrap;">${escapeHtml(d.bloodGroup)}</div>`,
+        iconSize: [42, 24],
+        iconAnchor: [21, 12],
+      });
+
+      const contactLine = d.contactRevealed
+        ? `<div style="font-size:11px;color:#16A34A;font-weight:600;margin-top:5px;">${escapeHtml(d.fullName || '')} · ${escapeHtml(d.phone || '')}</div>`
+        : `<div style="font-size:11px;color:#64748B;margin-top:5px;">Contact masked until SOS accepted</div>`;
+
+      L.marker([d.latitude, d.longitude], { icon })
+        .bindPopup(
+          `<div style="min-width:190px;font-family:DM Sans,sans-serif;">
+            <div style="font-weight:700;color:#0f172a;font-size:13px;">${escapeHtml(d.maskedHandle)} (${escapeHtml(d.bloodGroup)})</div>
+            <div style="font-size:11px;color:#475569;margin-top:2px;">Approx. area: ${escapeHtml(d.area)}, ${escapeHtml(d.city)}</div>
+            <div style="font-size:11px;color:#0f172a;margin-top:4px;">${d.isAvailable ? 'Available to donate' : 'Resting / Unavailable'}${d.rarePhenotype ? ' · ' + escapeHtml(d.rarePhenotype) : ''}</div>
+            ${contactLine}
+          </div>`,
+        )
+        .addTo(group);
+    });
+
+    if (coords.length > 0) {
+      const bounds = L.latLngBounds(coords);
+      map.fitBounds(bounds, { padding: [36, 36], maxZoom: 13 });
+    }
+  }, [donors, hospitals]);
 
   return (
-    <div
-      ref={containerRef}
-      className={`w-full ${heightClass} rounded-xl border border-slate-200 bg-slate-100 overflow-hidden`}
-      aria-label="Interactive regional blood bank and donor map"
-    />
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 text-xs text-slate-600">
+        <span>OpenStreetMap · Approximate donor area shown until SOS acceptance</span>
+        <div className="flex items-center gap-4">
+          <span>
+            <strong className="text-[#172554]">Navy:</strong> Blood Banks ({hospitals.length})
+          </span>
+          <span>
+            <strong className="text-[#C62828]">Red:</strong> Available Donors ({donors.filter((d) => d.isAvailable).length})
+          </span>
+        </div>
+      </div>
+      <div ref={containerRef} className={`w-full ${heightClass}`} />
+    </div>
   );
-};
+}

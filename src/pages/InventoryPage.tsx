@@ -1,480 +1,330 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, ArrowLeftRight, Download, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Minus, Plus, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { BLOOD_COMPONENTS, BLOOD_GROUPS } from '../lib/compatibility';
+import { BLOOD_GROUPS } from '../lib/compatibility';
+import type { BloodComponent, BloodGroup, InventoryItem } from '../types';
 
-export const InventoryPage: React.FC = () => {
-  const { user, token, apiFetch } = useAuth();
-  const [inventory, setInventory] = useState<any[]>([]);
-  const [transfers, setTransfers] = useState<any[]>([]);
-  const [filterGroup, setFilterGroup] = useState('All');
-  const [filterComp, setFilterComp] = useState('All');
+export function InventoryPage({ onGoAuth }: { onGoAuth: () => void }) {
+  const { user, apiFetch, dataVersion, bumpDataVersion, demoLogin } = useAuth();
+  const [items, setItems] = useState<InventoryItem[]>([]);
+  const [groupFilter, setGroupFilter] = useState<string>('All');
+  const [onlyAlerts, setOnlyAlerts] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [feedback, setFeedback] = useState('');
 
-  // Add batch form
-  const [bloodGroup, setBloodGroup] = useState('O+');
-  const [componentType, setComponentType] = useState('Red Blood Cells');
-  const [unitsAvailable, setUnitsAvailable] = useState(10);
-  const [collectionDate, setCollectionDate] = useState(new Date().toISOString().slice(0, 10));
-  const [expiryDate, setExpiryDate] = useState(
-    new Date(Date.now() + 35 * 86400_000).toISOString().slice(0, 10)
-  );
-  const [notes, setNotes] = useState('');
+  // Add batch form state
+  const [bloodGroup, setBloodGroup] = useState<BloodGroup>('O-');
+  const [component, setComponent] = useState<BloodComponent>('Packed RBC');
+  const [units, setUnits] = useState<number>(6);
+  const [expiryDate, setExpiryDate] = useState<string>(() => {
+    const d = new Date(Date.now() + 21 * 24 * 60 * 60 * 1000);
+    return d.toISOString().slice(0, 10);
+  });
 
-  // Transfer form
-  const [toFacilityName, setToFacilityName] = useState('');
-  const [transferGroup, setTransferGroup] = useState('O+');
-  const [transferComp, setTransferComp] = useState('Red Blood Cells');
-  const [transferUnits, setTransferUnits] = useState(2);
-
-  const canManage = user && ['blood_bank', 'admin'].includes(user.role);
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const invRes = await fetch('/api/inventory');
-      const invData = await invRes.json();
-      setInventory(invData.inventory || []);
-
-      if (token) {
-        const trRes = await fetch('/api/inventory/transfers', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (trRes.ok) {
-          const trData = await trRes.json();
-          setTransfers(trData.transfers || []);
-        }
-      }
-    } catch {
-      setError('Failed to load blood inventory.');
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
+  const canManageAll = user?.role === 'admin';
+  const canManageOwn = user?.role === 'hospital';
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let active = true;
+    setLoading(true);
+    apiFetch<{ items: InventoryItem[] }>('/api/inventory')
+      .then((res) => {
+        if (active) setItems(res.items);
+      })
+      .catch((err) => {
+        if (active) setError(err?.message || 'Unable to load inventory.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [apiFetch, dataVersion]);
+
+  const canEditRow = (item: InventoryItem) => {
+    if (canManageAll) return true;
+    if (canManageOwn && user?.hospital?.id === item.hospitalId) return true;
+    return false;
+  };
+
+  const handleAdjustUnits = async (id: number, delta: number) => {
+    setError('');
+    setFeedback('');
+    try {
+      await apiFetch(`/api/inventory/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ delta }),
+      });
+      bumpDataVersion();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to update stock units.');
+    }
+  };
+
+  const handleDeleteBatch = async (id: number) => {
+    setError('');
+    try {
+      await apiFetch(`/api/inventory/${id}`, { method: 'DELETE' });
+      setFeedback('Batch removed from inventory.');
+      bumpDataVersion();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to remove batch.');
+    }
+  };
 
   const handleAddBatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setFeedback(null);
+    setError('');
+    setFeedback('');
     try {
       await apiFetch('/api/inventory', {
         method: 'POST',
         body: JSON.stringify({
           bloodGroup,
-          componentType,
-          unitsAvailable,
-          collectionDate,
+          component,
+          units,
           expiryDate,
-          notes,
+          hospitalId: user?.hospital?.id,
         }),
       });
-      setNotes('');
-      setFeedback('Inventory batch logged successfully.');
-      loadData();
+      setFeedback(`Added ${units} unit(s) of ${bloodGroup} (${component}).`);
+      bumpDataVersion();
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'Unable to add inventory batch.');
     }
   };
 
-  const handleAdjustUnits = async (id: number, nextUnits: number) => {
-    setError(null);
-    try {
-      await apiFetch(`/api/inventory/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ unitsAvailable: Math.max(0, nextUnits) }),
-      });
-      loadData();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
-
-  const handleDeleteBatch = async (id: number) => {
-    setError(null);
-    try {
-      await apiFetch(`/api/inventory/${id}`, { method: 'DELETE' });
-      setFeedback('Batch removed from active inventory.');
-      loadData();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
-
-  const handleTransfer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    try {
-      await apiFetch('/api/inventory/transfers', {
-        method: 'POST',
-        body: JSON.stringify({
-          toFacilityName,
-          bloodGroup: transferGroup,
-          componentType: transferComp,
-          units: transferUnits,
-        }),
-      });
-      setToFacilityName('');
-      setFeedback('Facility transfer logged and dispatched.');
-      loadData();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
-
-  const exportCsv = () => {
-    const header = 'BatchCode,BloodBank,City,BloodGroup,Component,Units,CollectionDate,ExpiryDate,Status\n';
-    const rows = inventory
-      .map(
-        (i) =>
-          `"${i.batchCode}","${i.bloodBankName}","${i.city}","${i.bloodGroup}","${i.componentType}",${i.unitsAvailable},"${i.collectionDate}","${i.expiryDate}","${i.status}"`
-      )
-      .join('\n');
-    const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `lifelink-inventory-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const filtered = inventory.filter((item) => {
-    if (filterGroup !== 'All' && item.bloodGroup !== filterGroup) return false;
-    if (filterComp !== 'All' && item.componentType !== filterComp) return false;
-    return true;
-  });
-
-  const alerts = inventory.filter((i) => i.status === 'low' || i.status === 'expiring_soon' || i.status === 'expired');
+  const filtered = items
+    .filter((i) => (groupFilter === 'All' ? true : i.bloodGroup === groupFilter))
+    .filter((i) => (!onlyAlerts ? true : i.isLowStock || i.isExpiringSoon));
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end">
         <div>
-          <h1 className="font-display text-2xl font-bold text-[#172554]">
-            Real-Time Blood Component Inventory
-          </h1>
+          <h1 className="text-2xl font-bold text-[#172554]">Blood Bank Inventory Manager</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Component-level tracking across Whole Blood, Red Blood Cells, Plasma, Platelets, and Cryoprecipitate
+            Track live unit counts, low-stock warnings (≤ 4 units), and 7-day expiration alerts across verified banks.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={exportCsv}
-          className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-        >
-          <Download className="h-4 w-4" />
-          Export Stock Report
-        </button>
+
+        {!canManageAll && !canManageOwn && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => demoLogin('hospital')}
+              className="rounded-lg bg-[#172554] px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-900 whitespace-nowrap"
+            >
+              Demo Login as Hospital to Edit Stock
+            </button>
+            {!user && (
+              <button
+                type="button"
+                onClick={onGoAuth}
+                className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                Sign In
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      {alerts.length > 0 && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 flex items-start gap-3">
-          <AlertCircle className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
-          <div className="text-xs text-amber-950">
-            <strong>{alerts.length} Stock / Expiry Alert(s):</strong>{' '}
-            {alerts
-              .slice(0, 4)
-              .map((a) => `${a.batchCode} (${a.bloodGroup} ${a.componentType}: ${a.status})`)
-              .join(' · ')}
-          </div>
-        </div>
-      )}
-
-      {feedback && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800">
-          {feedback}
-        </div>
-      )}
       {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-[#C62828]">
           {error}
         </div>
       )}
+      {feedback && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-[#16A34A]">
+          {feedback}
+        </div>
+      )}
 
-      {canManage ? (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <form
-            onSubmit={handleAddBatch}
-            className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 space-y-4"
-          >
-            <h2 className="font-display text-base font-bold text-[#172554]">
-              Log New Component Batch
-            </h2>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      {(canManageAll || canManageOwn) && (
+        <form onSubmit={handleAddBatch} className="rounded-xl border border-slate-200 bg-white p-5">
+          <h2 className="text-sm font-bold text-[#172554]">Log New Blood Component Batch</h2>
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600">Blood Group</label>
               <select
                 value={bloodGroup}
-                onChange={(e) => setBloodGroup(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold"
+                onChange={(e) => setBloodGroup(e.target.value as BloodGroup)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm font-semibold"
               >
-                {BLOOD_GROUPS.map((g) => (
-                  <option key={g}>{g}</option>
+                {BLOOD_GROUPS.map((bg) => (
+                  <option key={bg} value={bg}>
+                    {bg}
+                  </option>
                 ))}
               </select>
-              <select
-                value={componentType}
-                onChange={(e) => setComponentType(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              >
-                {BLOOD_COMPONENTS.map((c) => (
-                  <option key={c}>{c}</option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min={1}
-                value={unitsAvailable}
-                onChange={(e) => setUnitsAvailable(Number(e.target.value))}
-                placeholder="Units"
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
-              />
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">Collection Date</label>
-                <input
-                  type="date"
-                  value={collectionDate}
-                  onChange={(e) => setCollectionDate(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">Expiry Date</label>
-                <input
-                  type="date"
-                  value={expiryDate}
-                  onChange={(e) => setExpiryDate(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">Clinical Notes</label>
-                <input
-                  type="text"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Cold-chain tested"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
-            <button
-              type="submit"
-              className="flex items-center gap-1.5 rounded-lg bg-[#172554] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-900"
-            >
-              <Plus className="h-4 w-4" />
-              Add Component Batch
-            </button>
-          </form>
 
-          <form
-            onSubmit={handleTransfer}
-            className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 space-y-4"
-          >
-            <h2 className="font-display text-base font-bold text-[#172554]">
-              Inter-Facility Unit Transfer
-            </h2>
-            <input
-              type="text"
-              required
-              value={toFacilityName}
-              onChange={(e) => setToFacilityName(e.target.value)}
-              placeholder="Receiving Hospital / Blood Bank"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-            <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600">Component</label>
               <select
-                value={transferGroup}
-                onChange={(e) => setTransferGroup(e.target.value)}
-                className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-semibold"
+                value={component}
+                onChange={(e) => setComponent(e.target.value as BloodComponent)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               >
-                {BLOOD_GROUPS.map((g) => (
-                  <option key={g}>{g}</option>
-                ))}
+                <option value="Packed RBC">Packed RBC</option>
+                <option value="Whole Blood">Whole Blood</option>
+                <option value="Platelets">Platelets</option>
+                <option value="Plasma">Plasma</option>
               </select>
-              <select
-                value={transferComp}
-                onChange={(e) => setTransferComp(e.target.value)}
-                className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
-              >
-                {BLOOD_COMPONENTS.map((c) => (
-                  <option key={c}>{c}</option>
-                ))}
-              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600">Units</label>
               <input
                 type="number"
                 min={1}
-                value={transferUnits}
-                onChange={(e) => setTransferUnits(Number(e.target.value))}
-                className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-mono"
+                max={200}
+                value={units}
+                onChange={(e) => setUnits(Number(e.target.value) || 1)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
               />
             </div>
-            <button
-              type="submit"
-              className="flex items-center gap-1.5 rounded-lg bg-[#C62828] px-4 py-2 text-xs font-semibold text-white hover:bg-red-800"
-            >
-              <ArrowLeftRight className="h-4 w-4" />
-              Authorize Transfer
-            </button>
-          </form>
-        </div>
-      ) : (
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
-          Read-only availability ledger. Official blood bank inventory mutations require authorized Blood Bank or Administrator credentials.
-        </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600">Expiry Date</label>
+              <input
+                type="date"
+                required
+                value={expiryDate}
+                onChange={(e) => setExpiryDate(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+              />
+            </div>
+
+            <div className="flex items-end">
+              <button
+                type="submit"
+                className="w-full rounded-lg bg-[#172554] px-4 py-2 text-sm font-semibold text-white hover:bg-slate-900"
+              >
+                Add Batch
+              </button>
+            </div>
+          </div>
+        </form>
       )}
 
-      {/* Filter Bar & Inventory Table */}
-      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <select
-              value={filterGroup}
-              onChange={(e) => setFilterGroup(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold"
-            >
-              <option value="All">All Blood Groups</option>
-              {BLOOD_GROUPS.map((g) => (
-                <option key={g}>{g}</option>
-              ))}
-            </select>
-            <select
-              value={filterComp}
-              onChange={(e) => setFilterComp(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-            >
-              <option value="All">All Components</option>
-              {BLOOD_COMPONENTS.map((c) => (
-                <option key={c}>{c}</option>
-              ))}
-            </select>
-          </div>
-          <span className="text-xs font-mono text-slate-500">
-            Showing {filtered.length} batches
-          </span>
+      {/* Filter Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-slate-500">Filter Group:</span>
+          <select
+            value={groupFilter}
+            onChange={(e) => setGroupFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-900"
+          >
+            <option value="All">All Groups</option>
+            {BLOOD_GROUPS.map((bg) => (
+              <option key={bg} value={bg}>
+                {bg}
+              </option>
+            ))}
+          </select>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-              <tr>
-                <th className="px-4 py-3 font-semibold">Batch ID</th>
-                <th className="px-4 py-3 font-semibold">Facility</th>
-                <th className="px-4 py-3 font-semibold">Group</th>
-                <th className="px-4 py-3 font-semibold">Component</th>
-                <th className="px-4 py-3 font-semibold text-right">Units</th>
-                <th className="px-4 py-3 font-semibold">Expiry Date</th>
-                <th className="px-4 py-3 font-semibold">Status</th>
-                {canManage && <th className="px-4 py-3 font-semibold text-right">Actions</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loading ? (
-                <tr>
-                  <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
-                    Loading inventory...
-                  </td>
-                </tr>
-              ) : filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
-                    No matching inventory batches found.
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-mono font-semibold text-slate-900">
-                      {item.batchCode}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-slate-900">{item.bloodBankName}</div>
-                      <div className="text-[11px] text-slate-500">{item.city}</div>
-                    </td>
-                    <td className="px-4 py-3 font-display font-bold text-[#C62828]">
-                      {item.bloodGroup}
-                    </td>
-                    <td className="px-4 py-3 text-slate-700">{item.componentType}</td>
-                    <td className="px-4 py-3 text-right font-mono font-bold tabular-nums">
-                      {item.unitsAvailable}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-slate-600">{item.expiryDate}</td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`font-semibold ${
-                          item.status === 'available'
-                            ? 'text-emerald-700'
-                            : item.status === 'low' || item.status === 'expiring_soon'
-                              ? 'text-amber-700'
-                              : 'text-red-700'
-                        }`}
-                      >
-                        {item.status.replace('_', ' ')}
-                      </span>
-                    </td>
-                    {canManage && (
-                      <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => handleAdjustUnits(item.id, item.unitsAvailable + 1)}
-                          className="rounded border border-slate-300 px-2 py-0.5 font-mono hover:bg-slate-100"
-                        >
-                          +1
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleAdjustUnits(item.id, item.unitsAvailable - 1)}
-                          className="rounded border border-slate-300 px-2 py-0.5 font-mono hover:bg-slate-100"
-                        >
-                          -1
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteBatch(item.id)}
-                          className="inline-flex items-center text-red-700 hover:underline ml-1"
-                          title="Remove batch"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </td>
-                    )}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+          <input
+            type="checkbox"
+            checked={onlyAlerts}
+            onChange={(e) => setOnlyAlerts(e.target.checked)}
+            className="h-4 w-4 rounded border-slate-300 text-[#C62828]"
+          />
+          <span>Show only Low Stock / Expiring Soon</span>
+        </label>
       </div>
 
-      {transfers.length > 0 && (
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <h3 className="font-display text-sm font-bold text-[#172554] mb-3">
-            Recent Facility Transfers
-          </h3>
-          <div className="space-y-2 text-xs">
-            {transfers.map((tr) => (
-              <div
-                key={tr.id}
-                className="flex flex-wrap items-center justify-between border-b border-slate-100 pb-2 last:border-b-0"
-              >
-                <span>
-                  <strong>{tr.fromBankName}</strong> &rarr; <strong>{tr.toFacilityName}</strong> ·{' '}
-                  {tr.units}x {tr.bloodGroup} {tr.componentType}
-                </span>
-                <span className="font-mono font-semibold text-[#172554] capitalize">
-                  {tr.status.replace('_', ' ')}
-                </span>
-              </div>
-            ))}
+      {/* Table */}
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        {loading ? (
+          <div className="p-6 text-sm text-slate-500">Loading inventory...</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <th className="px-4 py-3 font-semibold">Blood Bank</th>
+                  <th className="px-4 py-3 font-semibold">Group</th>
+                  <th className="px-4 py-3 font-semibold">Component</th>
+                  <th className="px-4 py-3 font-semibold text-right">Units</th>
+                  <th className="px-4 py-3 font-semibold text-right">Expiry Date</th>
+                  <th className="px-4 py-3 font-semibold">Condition</th>
+                  <th className="px-4 py-3 font-semibold text-right">Stock Controls</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filtered.map((item) => {
+                  const editable = canEditRow(item);
+                  return (
+                    <tr key={item.id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3">
+                        <div className="font-semibold text-slate-900">{item.hospitalName}</div>
+                        <div className="text-slate-500">{item.city}</div>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-sm font-bold text-[#C62828]">{item.bloodGroup}</td>
+                      <td className="px-4 py-3 text-slate-700">{item.component}</td>
+                      <td className="px-4 py-3 text-right font-mono text-sm font-bold text-slate-900 tabular-nums">
+                        {item.units}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-slate-600 tabular-nums">
+                        {item.expiryDate}
+                      </td>
+                      <td className="px-4 py-3 font-semibold">
+                        {item.isLowStock ? (
+                          <span className="text-[#C62828]">Low Stock</span>
+                        ) : item.isExpiringSoon ? (
+                          <span className="text-[#D97706]">Expiring Soon</span>
+                        ) : (
+                          <span className="text-[#16A34A]">Available</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {editable ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleAdjustUnits(item.id, -1)}
+                              disabled={item.units <= 0}
+                              title="Dispatch 1 unit"
+                              className="rounded border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                            >
+                              <Minus className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdjustUnits(item.id, 1)}
+                              title="Add 1 unit"
+                              className="rounded border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteBatch(item.id)}
+                              title="Remove batch"
+                              className="rounded border border-slate-200 p-1.5 text-slate-500 hover:border-red-300 hover:text-[#C62828]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">View only</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
-};
+}
